@@ -1998,7 +1998,7 @@ function defaultPolicy() {
       "prompt_version"
     ]),
     "session.metadata_worker_skipped": Object.freeze(["skip_reason"]),
-    "prompt.submit": Object.freeze(["prompt_length", "slash_command"]),
+    "prompt.submit": Object.freeze(["prompt_length", "slash_command", "prompt_origin"]),
     "tool_call.start": Object.freeze([
       "tool_name",
       "tool_input_hash",
@@ -2892,6 +2892,9 @@ function promptSubmit(a) {
   };
   if (typeof a.slash_command === "string" && a.slash_command) {
     out.slash_command = a.slash_command;
+  }
+  if (typeof a.prompt_origin === "string" && a.prompt_origin) {
+    out.prompt_origin = a.prompt_origin;
   }
   return out;
 }
@@ -5367,6 +5370,7 @@ var ATTR_TYPE = {
   // prompt.submit
   prompt_length: "int",
   slash_command: "string",
+  prompt_origin: "string",
   // tool_call.{start,complete,failed}
   tool_name: "string",
   skill_name: "string",

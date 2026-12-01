@@ -2,6 +2,16 @@
 
 All public releases of `fancysauce-savings`. Most recent first.
 
+## v0.24.4 — 2026-11-30
+
+### Fixes
+
+- **Task-notification turns are marked on `prompt.submit`.** Claude Code submits a turn itself when a background task or agent finishes. The plugin sent that turn as an ordinary `prompt.submit`. Now that event carries `prompt_origin=task_notification`, in both runtimes. The event keeps its name. A human prompt, a Codex turn, and any turn that the plugin cannot identify carry no `prompt_origin`. The attribute holds only this one value, and never prompt text. (#306)
+
+### Changes
+
+- **One base ZIP for claude.ai and ChatGPT.** The release now publishes `fancysauce-savings-universal-base.zip` in place of `fancysauce-savings-cowork-base.zip`. The ZIP holds no key. It loads in claude.ai organization plugins and in a ChatGPT workspace. (#309)
+
 ## v0.24.3 — 2026-11-17
 
 ### Changes

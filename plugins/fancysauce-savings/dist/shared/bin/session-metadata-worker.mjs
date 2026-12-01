@@ -3927,6 +3927,7 @@ var ATTR_TYPE = {
   // prompt.submit
   prompt_length: "int",
   slash_command: "string",
+  prompt_origin: "string",
   // tool_call.{start,complete,failed}
   tool_name: "string",
   skill_name: "string",

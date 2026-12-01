@@ -1663,7 +1663,7 @@ function defaultPolicy() {
       "prompt_version"
     ]),
     "session.metadata_worker_skipped": Object.freeze(["skip_reason"]),
-    "prompt.submit": Object.freeze(["prompt_length", "slash_command"]),
+    "prompt.submit": Object.freeze(["prompt_length", "slash_command", "prompt_origin"]),
     "tool_call.start": Object.freeze([
       "tool_name",
       "tool_input_hash",
@@ -2811,6 +2811,7 @@ var ATTR_TYPE = {
   // prompt.submit
   prompt_length: "int",
   slash_command: "string",
+  prompt_origin: "string",
   // tool_call.{start,complete,failed}
   tool_name: "string",
   skill_name: "string",
