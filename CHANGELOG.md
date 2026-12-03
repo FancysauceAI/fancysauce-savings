@@ -2,6 +2,12 @@
 
 All public releases of `fancysauce-savings`. Most recent first.
 
+## v0.24.5 — 2026-12-03
+
+### Fixes
+
+- **The attribution agent sends only vocabulary value ids.** Sometimes the Claude attribution worker wrote a match as `<category key>:<value id>`, and the server dropped that match. Now the answer filter keeps a value id that is in the vocabulary of the fire. It removes a `<category key>:` prefix only when the key is that value's own category. It drops every other entry, and the run's `last_run` records the count as `dropped_values`. The Claude prompt has one new rule that stops the prefix. A re-fire prompt shows the previous matches only after the same filter. `prompt_version` goes from 1 to 2 on `session.attribution` and `session.name` events. This applies to both runtimes. (FAN-2865, #325)
+
 ## v0.24.4 — 2026-11-30
 
 ### Fixes

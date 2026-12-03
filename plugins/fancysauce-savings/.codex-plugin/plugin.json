@@ -1,7 +1,7 @@
 {
   "name": "fancysauce-savings",
   "description": "Usage analytics for OpenAI Codex CLI",
-  "version": "0.24.4",
+  "version": "0.24.5",
   "author": {
     "name": "FancysauceAI"
   },

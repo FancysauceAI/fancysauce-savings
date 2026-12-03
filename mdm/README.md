@@ -397,13 +397,13 @@ script deletes that file outright — the name is exclusively ours.
 `/etc/fancysauce/claude-code.pin` is one line, root-owned, mode `0644`:
 
 ```
-v0.24.3 d782bd70779477e107b49ba5d969486d25e40806
+v0.24.4 5e0dd0b08e8eaa169a51cdcc285f117bdccbf2c6
 ```
 
 Resolve the sha for a tag with:
 
 ```sh
-git ls-remote https://github.com/FancysauceAI/fancysauce-savings.git 'refs/tags/v0.24.3^{}'
+git ls-remote https://github.com/FancysauceAI/fancysauce-savings.git 'refs/tags/v0.24.4^{}'
 ```
 
 To float on the newest release instead, the pin is the single word `latest`.
