@@ -1,6 +1,6 @@
 # What the fancysauce-savings plugin sends
 
-Generated from the plugin's content-filter keep-lists (`dist/shared/policy.mjs`) for version 0.24.5. Hooks receive the full tool input and prompt; the plugin emits only the fields below. Anything not listed is dropped before it is written to disk.
+Generated from the plugin's content-filter keep-lists (`dist/shared/policy.mjs`) for version 0.24.6. Hooks receive the full tool input and prompt; the plugin emits only the fields below. Anything not listed is dropped before it is written to disk.
 
 Kinds: **hash** is an unsalted SHA-256 of the named value, used to correlate equal values across events, not to conceal them: a short or guessable input can be recovered by guessing. **count** and **numeric** are numbers. **categorical** is one of a small fixed set of vendor-defined values. **scalar** is a short vendor-supplied value forwarded as text: a number, a version, or an enum token, never prose. **identifier** is an opaque id assigned by Claude Code or the API. **timestamp** is a point in time. **text** is marked explicitly and explained. **reference list** is a list of structured work references.
 
@@ -102,11 +102,11 @@ Source: attribution agent. The attribution agent's suggested attribution values 
 
 ## `session.metadata_worker_skipped`
 
-Source: session metadata worker. A session metadata worker skipped capture because its grant was unavailable.
+Source: session metadata worker. A session metadata worker skipped capture because its grant was unavailable or denied by device policy.
 
 | Attribute | Kind | What it is |
 |---|---|---|
-| `skip_reason` | categorical | Why the session metadata worker skipped capture. |
+| `skip_reason` | categorical | Why the session metadata worker skipped capture. The `flag_off` value also covers a device policy deny. |
 
 ## `prompt.submit`
 
@@ -152,7 +152,8 @@ Source: hook `PostToolUse`. A tool call succeeded.
 | `ref_id` | identifier | Reference id, e.g. a pull request number. Same condition. |
 | `ref_scope` | identifier | Reference scope, e.g. `owner/repo`. Same condition. |
 | `ref_source` | categorical | Which tool output the reference was found in. Same condition. |
-| `refs` | reference list | A list of 2..10 distinct references, each an object with `system`, `kind`, `id`, `scope` and `source`. Present only when the event has 2..10 distinct references, and exclusive with the five `ref_*` strings. |
+| `ref_title` | text | Optional title of a Claude artifact or Claude Doc, captured only at write time. At most 200 characters. Present only when work-item capture is on. |
+| `refs` | reference list | A list of 2..10 distinct references, each an object with `system`, `kind`, `id`, `scope` and `source`. An eligible Claude artifact item (including a Claude Doc) can also carry an optional `title` under the same rules as `ref_title`. Present only when the event has 2..10 distinct references, and exclusive with the five `ref_*` strings. |
 
 ## `tool_call.failed`
 

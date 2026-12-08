@@ -497,14 +497,14 @@ var require_graceful_fs = __commonJS({
         return close;
       })(fs.close);
       fs.closeSync = (function(fs$closeSync) {
-        function closeSync(fd) {
+        function closeSync3(fd) {
           fs$closeSync.apply(fs, arguments);
           resetQueue();
         }
-        Object.defineProperty(closeSync, previousSymbol, {
+        Object.defineProperty(closeSync3, previousSymbol, {
           value: fs$closeSync
         });
-        return closeSync;
+        return closeSync3;
       })(fs.closeSync);
       if (/\bgfs4\b/i.test(process.env.NODE_DEBUG || "")) {
         process.on("exit", function() {
@@ -1688,6 +1688,7 @@ function defaultPolicy() {
       "ref_id",
       "ref_scope",
       "ref_source",
+      "ref_title",
       "refs"
     ]),
     "tool_call.failed": Object.freeze([
@@ -2176,6 +2177,7 @@ function credentialPaths() {
 
 // dist/shared/config.mjs
 var INGEST_ENDPOINT = "https://ingest.preview.fancysauce.ai";
+var API_ENDPOINT = "https://api.preview.fancysauce.ai";
 var DEFAULT_LOGIN_STATE_DIR = join(homedir2(), ".config", "fancysauce");
 var KNOWN_FANCYSAUCE_VARS = /* @__PURE__ */ new Set([
   "FANCYSAUCE_CREDENTIAL_PATHS",
@@ -2566,6 +2568,8 @@ async function postBatch(input) {
   const base = input.endpoint.endsWith("/") ? input.endpoint : `${input.endpoint}/`;
   const url = new URL("v1/logs", base);
   const fn = url.protocol === "https:" ? httpsRequest : httpRequest;
+  if (input.beforePost !== void 0 && !await input.beforePost())
+    return { kind: "blocked", status: 0 };
   return await new Promise((resolve) => {
     let settled = false;
     const settle = (r) => {
@@ -2667,6 +2671,432 @@ function parseRetryAfter(h) {
   return null;
 }
 
+// dist/shared/feature-policy/features.mjs
+var FEATURES = {
+  // Claude recaps and Codex thread names.
+  "session-summaries": ["fancytab-session-naming"],
+  // The parent session ID on session.start.
+  "session-links": ["fancytab-session-link"],
+  // Ticket and PR references, with the legacy key as a fallback.
+  "work-item-attribution": ["work-item-attribution", "fancytab-github-pr-ref"],
+  // The headless attribution agent and its session names.
+  "attribution-agent": ["attribution-agent"]
+};
+var featureKeys = Object.keys(FEATURES);
+
+// dist/shared/feature-policy/layers/mdm.mjs
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+function policyValue(policy, feature) {
+  return policy.features?.[feature] ?? policy.features?.["*"];
+}
+var INVALID_POLICY = Object.freeze({ invalid: true });
+function policyPath() {
+  return process.platform === "win32" ? "C:\\ProgramData\\fancysauce\\policy.json" : "/etc/fancysauce/policy.json";
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function parsePolicy(raw) {
+  try {
+    const doc = JSON.parse(raw);
+    if (!isRecord(doc) || doc.schema_version !== 1 || !isRecord(doc.features))
+      return INVALID_POLICY;
+    const features = {};
+    for (const key of [...featureKeys, "*"]) {
+      if (!Object.hasOwn(doc.features, key))
+        continue;
+      const value = doc.features[key];
+      if (value !== "allow" && value !== "deny")
+        return INVALID_POLICY;
+      features[key] = value;
+    }
+    return { features };
+  } catch {
+    return INVALID_POLICY;
+  }
+}
+function readPolicy(path = policyPath()) {
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size === 0)
+        return INVALID_POLICY;
+      const raw = Buffer.allocUnsafe(info.size + 1);
+      const bytesRead = readSync(fd, raw, 0, raw.length, 0);
+      if (bytesRead !== info.size)
+        return INVALID_POLICY;
+      return parsePolicy(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw.subarray(0, bytesRead)));
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    return error.code === "ENOENT" ? {} : INVALID_POLICY;
+  }
+}
+
+// dist/shared/whoami/credential.mjs
+import { readFileSync, statSync } from "node:fs";
+import { posix as posix2, win32 as win323 } from "node:path";
+
+// dist/shared/hash.mjs
+import { createHash, createHmac } from "node:crypto";
+function sha256Hex(input) {
+  return createHash("sha256").update(input, "utf8").digest("hex");
+}
+
+// dist/shared/whoami/credential.mjs
+var FINGERPRINT_HEX_CHARS = 12;
+function whoamiCredentialPaths(env = process.env) {
+  const parsed = parseCredentialPathsEnv(env);
+  return parsed ? { system: parsed.system, user: parsed.user } : credentialPaths();
+}
+function pathFlavor() {
+  return process.platform === "win32" ? win323 : posix2;
+}
+function resolveCredentialSync(opts = {}) {
+  const paths = opts.paths ?? whoamiCredentialPaths();
+  const env = opts.env ?? process.env;
+  const sys = readOneSync(paths.system);
+  if (sys.kind === "ok")
+    return withFingerprint("system", sys.token, sys.apiEndpoint, sys.ingestEndpoint);
+  if (sys.kind === "malformed")
+    return null;
+  const usr = readOneSync(paths.user);
+  if (usr.kind === "ok")
+    return withFingerprint("user", usr.token, usr.apiEndpoint, usr.ingestEndpoint);
+  if (usr.kind === "malformed")
+    return null;
+  const tenantKey = ingestTokenFromEnv(env);
+  if (KEY_RE.test(tenantKey))
+    return withFingerprint("env_tenant_key", tenantKey, null);
+  const apiKey = env.FANCYSAUCE_API_KEY;
+  if (apiKey)
+    return withFingerprint("env_api_key", apiKey, null);
+  return null;
+}
+function fingerprintOf(token) {
+  return sha256Hex(token).slice(0, FINGERPRINT_HEX_CHARS);
+}
+function withFingerprint(tier, token, apiEndpoint, ingestEndpoint) {
+  return {
+    tier,
+    token,
+    apiEndpoint,
+    fingerprint: fingerprintOf(token),
+    ...ingestEndpoint !== void 0 ? { ingestEndpoint } : {}
+  };
+}
+function readOneSync(path) {
+  let raw;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT")
+      return { kind: "absent" };
+    return { kind: "malformed" };
+  }
+  if (process.platform !== "win32") {
+    try {
+      if (permissiveModeReason(statSync(path).mode) !== null)
+        return { kind: "malformed" };
+    } catch {
+      return { kind: "malformed" };
+    }
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { kind: "malformed" };
+  }
+  const v = validateCredentialFile(parsed);
+  if (v.kind !== "ok")
+    return { kind: "malformed" };
+  return {
+    kind: "ok",
+    token: v.cred.credential,
+    apiEndpoint: v.cred.api_endpoint ?? null,
+    ...v.cred.endpoint !== void 0 ? { ingestEndpoint: v.cred.endpoint } : {}
+  };
+}
+
+// dist/shared/whoami/cache.mjs
+import { closeSync as closeSync2, mkdirSync, openSync as openSync2, readFileSync as readFileSync2, readdirSync, renameSync, rmSync, statSync as statSync2, writeSync } from "node:fs";
+import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
+var WHOAMI_SCHEMA_VERSION = 1;
+var SUCCESS_TTL_MS = 6 * 60 * 60 * 1e3;
+var ERROR_TTL_MS = 15 * 60 * 1e3;
+var CACHE_PREFIX = "whoami-cache-";
+var CACHE_SUFFIX = ".json";
+var TMP_ORPHAN_MAX_AGE_MS = 60 * 60 * 1e3;
+function whoamiCachePath(fingerprint2, opts = {}) {
+  const p = pathFlavor();
+  const endpoint = opts.apiEndpoint ?? API_ENDPOINT;
+  const endpointFingerprint = createHash2("sha256").update(endpoint, "utf8").digest("hex").slice(0, 12);
+  return p.join(credentialDir(opts), `${CACHE_PREFIX}${fingerprint2}-${endpointFingerprint}${CACHE_SUFFIX}`);
+}
+function legacyWhoamiCachePath(fingerprint2, opts = {}) {
+  return pathFlavor().join(credentialDir(opts), `${CACHE_PREFIX}${fingerprint2}${CACHE_SUFFIX}`);
+}
+function credentialDir(opts = {}) {
+  if (opts.dir !== void 0)
+    return opts.dir;
+  return pathFlavor().dirname(whoamiCredentialPaths().user);
+}
+function readWhoamiCacheAnyAge(fingerprint2, opts = {}) {
+  let entry;
+  try {
+    const parsed = JSON.parse(readFileSync2(whoamiCachePath(fingerprint2, opts), "utf8"));
+    const validated = validateEntry(parsed);
+    if (validated === null)
+      return null;
+    entry = validated;
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      return null;
+    try {
+      const parsed = JSON.parse(readFileSync2(legacyWhoamiCachePath(fingerprint2, opts), "utf8"));
+      if (typeof parsed === "object" && parsed !== null && Object.prototype.hasOwnProperty.call(parsed, "error"))
+        return null;
+      const legacy = validateEntry(parsed);
+      if (legacy === null || legacy.result === void 0 || legacy.error !== void 0)
+        return null;
+      const binding = legacy.grant_binding;
+      if (binding === void 0 || binding.api_endpoint !== (opts.apiEndpoint ?? API_ENDPOINT) || binding.ingest_endpoint !== (opts.ingestEndpoint ?? INGEST_ENDPOINT))
+        return null;
+      entry = legacy;
+    } catch {
+      return null;
+    }
+  }
+  if (entry.credential_fingerprint !== fingerprint2)
+    return null;
+  return entry;
+}
+function validateEntry(v) {
+  if (typeof v !== "object" || v === null)
+    return null;
+  const o = v;
+  if (o.schema_version !== WHOAMI_SCHEMA_VERSION)
+    return null;
+  if (typeof o.fetched_at !== "number")
+    return null;
+  if (typeof o.credential_fingerprint !== "string")
+    return null;
+  const result = o.result === void 0 ? void 0 : parseWhoamiResult(o.result);
+  const error = parseErrorKind(o.error);
+  if (result === void 0 && error === void 0)
+    return null;
+  const hasPluginFlagsTimestamp = o.plugin_flags_fetched_at !== void 0;
+  const pluginFlagsFetchedAt = typeof o.plugin_flags_fetched_at === "number" ? o.plugin_flags_fetched_at : void 0;
+  const pluginFlags = hasPluginFlagsTimestamp && pluginFlagsFetchedAt === void 0 ? void 0 : parsePluginFlags(o.plugin_flags);
+  const grantBinding = parseGrantBinding(o.grant_binding);
+  if (o.grant_binding !== void 0 && grantBinding === void 0)
+    return null;
+  return {
+    schema_version: WHOAMI_SCHEMA_VERSION,
+    fetched_at: o.fetched_at,
+    credential_fingerprint: o.credential_fingerprint,
+    ...result !== void 0 ? { result } : {},
+    ...error !== void 0 ? { error } : {},
+    ...pluginFlags !== void 0 ? {
+      plugin_flags: pluginFlags,
+      ...pluginFlagsFetchedAt !== void 0 ? { plugin_flags_fetched_at: pluginFlagsFetchedAt } : {}
+    } : {},
+    ...grantBinding !== void 0 ? { grant_binding: grantBinding } : {}
+  };
+}
+function parseGrantBinding(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return void 0;
+  const o = value;
+  if (typeof o.api_endpoint !== "string" || typeof o.ingest_endpoint !== "string" || typeof o.tenant_assertion !== "string") {
+    return void 0;
+  }
+  return {
+    api_endpoint: o.api_endpoint,
+    ingest_endpoint: o.ingest_endpoint,
+    tenant_assertion: o.tenant_assertion
+  };
+}
+function parsePluginFlags(v) {
+  if (typeof v !== "object" || v === null || Array.isArray(v))
+    return void 0;
+  const out = {};
+  for (const [key, value] of Object.entries(v)) {
+    if (typeof value === "boolean")
+      out[key] = value;
+  }
+  return out;
+}
+function parseErrorKind(v) {
+  return v === "rejected" || v === "rate_limited" || v === "server" || v === "transport" ? v : void 0;
+}
+function parseWhoamiResult(v) {
+  if (typeof v !== "object" || v === null)
+    return void 0;
+  const o = v;
+  if (typeof o.logged_in !== "boolean")
+    return void 0;
+  if (typeof o.tenant_id !== "string")
+    return void 0;
+  const user = parseUser(o.user);
+  if (user === void 0)
+    return void 0;
+  const key = parseKey(o.key);
+  if (key === void 0)
+    return void 0;
+  const pluginFlags = parsePluginFlags(o.plugin_flags);
+  return {
+    logged_in: o.logged_in,
+    user,
+    tenant_id: o.tenant_id,
+    key,
+    ...pluginFlags !== void 0 ? { plugin_flags: pluginFlags } : {}
+  };
+}
+function parseUser(v) {
+  if (v === null)
+    return null;
+  if (typeof v !== "object")
+    return void 0;
+  const o = v;
+  if (typeof o.id !== "string")
+    return void 0;
+  const name = o.name === null || typeof o.name === "string" ? o.name : void 0;
+  if (name === void 0)
+    return void 0;
+  const email = o.email_masked === null || typeof o.email_masked === "string" ? o.email_masked : void 0;
+  if (email === void 0)
+    return void 0;
+  return { id: o.id, name, email_masked: email };
+}
+function parseKey(v) {
+  if (typeof v !== "object" || v === null)
+    return void 0;
+  const o = v;
+  if (typeof o.id !== "string")
+    return void 0;
+  if (typeof o.env !== "string")
+    return void 0;
+  if (o.scope !== null && typeof o.scope !== "string")
+    return void 0;
+  if (typeof o.user_resolution_mode !== "string")
+    return void 0;
+  if (typeof o.vended_via !== "string")
+    return void 0;
+  if (typeof o.source_type !== "string")
+    return void 0;
+  if (typeof o.superseded !== "boolean")
+    return void 0;
+  return {
+    id: o.id,
+    env: o.env,
+    scope: o.scope,
+    user_resolution_mode: o.user_resolution_mode,
+    vended_via: o.vended_via,
+    source_type: o.source_type,
+    superseded: o.superseded
+  };
+}
+
+// dist/shared/feature-policy/layers/server.mjs
+var PLUGIN_FLAGS_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
+var NO_PLUGIN_FLAGS = Object.freeze({});
+function freshFlags(entry, now) {
+  const fetchedAt = entry?.plugin_flags_fetched_at;
+  if (entry?.plugin_flags === void 0 || fetchedAt === void 0)
+    return NO_PLUGIN_FLAGS;
+  if (!Number.isFinite(fetchedAt) || fetchedAt > now || now - fetchedAt > PLUGIN_FLAGS_MAX_AGE_MS) {
+    return NO_PLUGIN_FLAGS;
+  }
+  return entry.plugin_flags;
+}
+function metadataGrantFlags(opts) {
+  const resolved = resolveCredentialSync({
+    ...opts.paths !== void 0 ? { paths: opts.paths } : {},
+    ...opts.env !== void 0 ? { env: opts.env } : {}
+  });
+  if (resolved === null)
+    return "no_credential";
+  if (opts.credentialFingerprint !== void 0 && resolved.fingerprint !== opts.credentialFingerprint)
+    return "credential_changed";
+  const cacheOpts = {
+    apiEndpoint: opts.apiEndpoint ?? resolved.apiEndpoint ?? API_ENDPOINT,
+    ingestEndpoint: opts.ingestEndpoint ?? resolved.ingestEndpoint ?? INGEST_ENDPOINT,
+    ...opts.dir !== void 0 ? { dir: opts.dir } : {}
+  };
+  const entry = readWhoamiCacheAnyAge(resolved.fingerprint, cacheOpts);
+  const tenant = opts.expectedTenantId ?? entry?.result?.tenant_id ?? entry?.grant_binding?.tenant_assertion;
+  if (!tenant)
+    return "no_tenant";
+  if (resolved.ingestEndpoint !== void 0 && opts.ingestEndpoint !== void 0 && resolved.ingestEndpoint !== opts.ingestEndpoint)
+    return "grant_unbound";
+  if (entry?.grant_binding === void 0 || opts.apiEndpoint !== void 0 && entry.grant_binding.api_endpoint !== opts.apiEndpoint || opts.ingestEndpoint !== void 0 && entry.grant_binding.ingest_endpoint !== opts.ingestEndpoint)
+    return "grant_unbound";
+  if (entry.result !== void 0 && entry.grant_binding.tenant_assertion !== entry.result.tenant_id || opts.expectedTenantId !== void 0 && entry.grant_binding.tenant_assertion !== opts.expectedTenantId)
+    return "tenant_mismatch";
+  return freshFlags(entry, opts.now ?? Date.now());
+}
+
+// dist/shared/feature-policy/resolve.mjs
+function policyLayers(policy) {
+  return [{ name: "mdm-policy", valueFor: (feature) => policyValue(policy, feature) }];
+}
+function resolveFeature(feature, flags, policy) {
+  if (policy.invalid)
+    return { feature, on: false, decidedBy: "invalid-policy" };
+  const key = FEATURES[feature].find((key2) => Object.hasOwn(flags, key2));
+  const serverOn = key !== void 0 && flags[key] === true;
+  for (const layer of policyLayers(policy)) {
+    const value = layer.valueFor(feature);
+    if (value === "deny")
+      return { feature, on: false, decidedBy: layer.name };
+    if (value === "allow" && serverOn)
+      return { feature, on: true, decidedBy: layer.name };
+    if (value === "allow")
+      break;
+  }
+  return { feature, on: serverOn, decidedBy: "server-flag" };
+}
+function policyDenied(resolution) {
+  return !resolution.on && (resolution.decidedBy === "mdm-policy" || resolution.decidedBy === "invalid-policy");
+}
+function metadataGrantResolution(opts, policy) {
+  const flags = metadataGrantFlags(opts);
+  if (typeof flags === "string")
+    return flags;
+  return resolveFeature("session-summaries", flags, policy);
+}
+function metadataFeature(event) {
+  if (event.event_type === "session.recap")
+    return "session-summaries";
+  if (event.event_type === "session.attribution" && event.source === "attribution.runner" && event.attributes.source === "agent-matched")
+    return "attribution-agent";
+  if (event.event_type !== "session.name")
+    return void 0;
+  if (event.source === "attribution.runner" && event.attributes.name_origin === "attribution_agent" && !Object.hasOwn(event.attributes, "naming_schema_version"))
+    return "attribution-agent";
+  return "session-summaries";
+}
+function isPolicyMetadata(event) {
+  return metadataFeature(event) !== void 0;
+}
+function hasSessionSummaries(events) {
+  return events.some((event) => metadataFeature(event) === "session-summaries");
+}
+function allowsMetadata(event, { summaries, policy }) {
+  const feature = metadataFeature(event);
+  if (feature === void 0)
+    return true;
+  if (policyDenied(resolveFeature(feature, {}, policy)))
+    return false;
+  if (feature === "attribution-agent")
+    return true;
+  return summaries.feature === feature && summaries.on;
+}
+
 // dist/shared/types.mjs
 var REPLAY_MARKERS = ["none", "history_scan", "catch_up", "reread"];
 function isReplayMarker(value) {
@@ -2674,6 +3104,44 @@ function isReplayMarker(value) {
 }
 var WORK_REF_FIELDS = ["system", "kind", "id", "scope", "source"];
 var MAX_REFS_PER_EVENT = 10;
+var CLAUDE_ARTIFACT_REF = {
+  system: "claude",
+  kind: "artifact",
+  scope: "claude.ai",
+  source: "tool_output"
+};
+var ARTIFACT_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function isArtifactUUID(value) {
+  return typeof value === "string" && ARTIFACT_UUID.test(value);
+}
+function workRefTitle(ref, value) {
+  if (typeof value !== "string" || ref.system !== CLAUDE_ARTIFACT_REF.system || ref.kind !== CLAUDE_ARTIFACT_REF.kind || ref.scope !== CLAUDE_ARTIFACT_REF.scope || ref.source !== CLAUDE_ARTIFACT_REF.source || !isArtifactUUID(ref.id) || ref.id !== ref.id.toLowerCase())
+    return void 0;
+  let title = "";
+  let previousSpace = true;
+  let size = 0;
+  for (const scalar of value) {
+    const code = scalar.codePointAt(0);
+    const space = code <= 31 || code >= 127 && code <= 159 || new RegExp("\\p{White_Space}", "u").test(scalar);
+    if (space && previousSpace)
+      continue;
+    title += space ? " " : code >= 55296 && code <= 57343 ? "\uFFFD" : scalar;
+    previousSpace = space;
+    size += 1;
+    if (size === 200)
+      break;
+  }
+  return title.replace(/ $/u, "") || void 0;
+}
+function flatWorkRefTitle(attrs) {
+  return workRefTitle({
+    system: attrs.ref_system,
+    kind: attrs.ref_kind,
+    id: attrs.ref_id,
+    scope: attrs.ref_scope,
+    source: attrs.ref_source
+  }, attrs.ref_title);
+}
 function workRefField(item, field) {
   if (typeof item !== "object" || item === null)
     return void 0;
@@ -2691,6 +3159,9 @@ function validateWorkRefList(value) {
         return void 0;
       ref[field] = fieldValue;
     }
+    const title = workRefTitle(ref, workRefField(item, "title"));
+    if (title !== void 0)
+      ref.title = title;
     refs.push(ref);
   }
   return refs;
@@ -2719,15 +3190,6 @@ function resolveCodexHome(env, homeDir) {
 function resolveCodexAuthPath(env, homeDir) {
   return join5(resolveCodexHome(env, homeDir), "auth.json");
 }
-
-// dist/shared/whoami/cache.mjs
-var SUCCESS_TTL_MS = 6 * 60 * 60 * 1e3;
-var ERROR_TTL_MS = 15 * 60 * 1e3;
-var TMP_ORPHAN_MAX_AGE_MS = 60 * 60 * 1e3;
-
-// dist/shared/whoami/flags.mjs
-var PLUGIN_FLAGS_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
-var NO_PLUGIN_FLAGS = Object.freeze({});
 
 // dist/shared/session-metadata/state.mjs
 var import_proper_lockfile3 = __toESM(require_proper_lockfile(), 1);
@@ -2825,6 +3287,7 @@ var ATTR_TYPE = {
   ref_id: "string",
   ref_scope: "string",
   ref_source: "string",
+  ref_title: "string",
   refs: "ref_list",
   // subagent.{start,complete}
   agent_id: "string",
@@ -2946,8 +3409,13 @@ var RESOURCE_ATTRIBUTE_KEYS = [
   "fancysauce.user.identity_source",
   "fancysauce.secure_envelope"
 ];
-function encodeOtlp(events, resource, observedTimeUnixNano) {
+function encodeOtlp(events, resource, decision, observedTimeUnixNano) {
+  for (const event of events) {
+    if (!allowsMetadata(event, decision))
+      throw new Error(`feature policy refused ${event.event_type}`);
+  }
   const observed = observedTimeUnixNano ?? BigInt(Date.now()) * 1000000n;
+  const records = events.map((event) => encodeLogRecord(event, observed));
   return {
     resourceLogs: [
       {
@@ -2955,12 +3423,15 @@ function encodeOtlp(events, resource, observedTimeUnixNano) {
         scopeLogs: [
           {
             scope: { name: "fancysauce.plugin", version: resource["service.version"] },
-            logRecords: events.map((e) => encodeLogRecord(e, observed))
+            logRecords: records
           }
         ]
       }
     ]
   };
+}
+function encodeQueueOtlp(events, resource, decision) {
+  return encodeOtlp(events.filter((event) => allowsMetadata(event, decision)), resource, decision);
 }
 function encodeResourceAttributes(r) {
   const out = [];
@@ -2985,7 +3456,14 @@ function encodeLogRecord(event, observedTimeUnixNano) {
   }
   attrs.push({ key: "fancysauce.sequence", value: encodeAnyValue("fancysauce.sequence", event.sequence) });
   for (const [key, val] of Object.entries(event.attributes)) {
+    if (key === "ref_title")
+      continue;
     attrs.push({ key, value: encodeAnyValue(key, val) });
+  }
+  if (event.event_type === "tool_call.complete") {
+    const title = flatWorkRefTitle(event.attributes);
+    if (title !== void 0)
+      attrs.push({ key: "ref_title", value: encodeAnyValue("ref_title", title) });
   }
   const record = {
     timeUnixNano: event.timestamp_ns.toString(),
@@ -3074,6 +3552,8 @@ function encodeAnyValue(key, v) {
           const value = ref[field];
           return { key: field, value: { stringValue: value } };
         });
+        if (ref.title !== void 0)
+          fields.push({ key: "title", value: { stringValue: ref.title } });
         return { kvlistValue: { values: fields } };
       });
       return { arrayValue: { values } };
@@ -3082,9 +3562,9 @@ function encodeAnyValue(key, v) {
 }
 
 // dist/shared/config-fingerprint.mjs
-import { createHash } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 function fingerprint(value) {
-  return createHash("sha256").update(value).digest("hex").slice(0, 16);
+  return createHash3("sha256").update(value).digest("hex").slice(0, 16);
 }
 
 // dist/shared/flusher.mjs
@@ -3092,6 +3572,16 @@ var DEFAULT_MAX_EVENTS = 100;
 var DEFAULT_MAX_BYTES = 1e6;
 var MIN_POST_TIMEOUT_MS = 100;
 var COMPACT_THRESHOLD_BYTES = 1e6;
+function queueMetadataDecision(events, input) {
+  const hasSummaries = hasSessionSummaries(events);
+  const policy = events.some(isPolicyMetadata) ? readPolicy(input.testPolicyPath) : {};
+  const grant = hasSummaries ? metadataGrantResolution({
+    ingestEndpoint: input.endpoint,
+    credentialFingerprint: fingerprintOf(input.credential)
+  }, policy) : void 0;
+  const summaries = typeof grant === "object" ? grant : resolveFeature("session-summaries", {}, policy);
+  return { summaries, policy };
+}
 async function tryFlush(input) {
   const start = Date.now();
   const deadline = start + input.budgetMs;
@@ -3139,8 +3629,11 @@ async function tryFlush(input) {
       return { skipped: true, reason: "budget exhausted before post" };
     }
     let envelope;
+    let encodedMetadata = [];
     try {
-      envelope = encodeOtlp(events, input.resource);
+      const decision = queueMetadataDecision(events, input);
+      encodedMetadata = events.filter((event) => isPolicyMetadata(event) && allowsMetadata(event, decision));
+      envelope = encodeQueueOtlp(events, input.resource, decision);
     } catch (err) {
       await appendFile(join6(input.dataDir, "collect-error.log"), `${(/* @__PURE__ */ new Date()).toISOString()} fancysauce: encoder rejected batch of ${events.length} events (cursor ${startOffset}\u2192${endOffset}); dropping: ${err.message}
 `).catch(() => {
@@ -3148,6 +3641,12 @@ async function tryFlush(input) {
       await cursor.advance(endOffset);
       await maybeCompact(input.dataDir, cursor, queuePath);
       return { skipped: false, outcome: "drop", eventsFlushed: events.length, bytesAdvanced: endOffset - startOffset };
+    }
+    const encodedCount = envelope.resourceLogs[0].scopeLogs[0].logRecords.length;
+    if (encodedCount === 0) {
+      await cursor.advance(endOffset);
+      await maybeCompact(input.dataDir, cursor, queuePath);
+      return { skipped: false, outcome: "drop", eventsFlushed: 0, bytesAdvanced: endOffset - startOffset };
     }
     const bodyBytes = Buffer.from(JSON.stringify(envelope), "utf8");
     const remainingMs = deadline - Date.now();
@@ -3159,8 +3658,15 @@ async function tryFlush(input) {
       credential: input.credential,
       bodyBytes,
       gzip: bodyBytes.length > 8192,
-      timeoutMs: Math.min(1e3, remainingMs)
+      timeoutMs: Math.min(1e3, remainingMs),
+      ...encodedMetadata.length === 0 ? {} : { beforePost: () => {
+        input.testBeforePost?.();
+        const decision = queueMetadataDecision(encodedMetadata, input);
+        return encodedMetadata.every((event) => allowsMetadata(event, decision));
+      } }
     });
+    if (result.kind === "blocked")
+      return { skipped: true, reason: "metadata policy changed before post" };
     await health.recordFlush(result.kind);
     switch (result.kind) {
       case "ok":
@@ -3170,7 +3676,7 @@ async function tryFlush(input) {
         if (result.rebind)
           await logRebind(input.dataDir, result.rebind);
         await maybeCompact(input.dataDir, cursor, queuePath);
-        return { skipped: false, outcome: "ok", eventsFlushed: events.length, bytesAdvanced: endOffset - startOffset };
+        return { skipped: false, outcome: "ok", eventsFlushed: encodedCount, bytesAdvanced: endOffset - startOffset };
       case "drop":
         await cursor.advance(endOffset);
         await maybeCompact(input.dataDir, cursor, queuePath);
@@ -3444,7 +3950,7 @@ async function releasePidGuard(stateDir) {
 // dist/shared/backfill/status.mjs
 import { readFile as readFile7, open as open4, rename as rename6, mkdir as mkdir6, unlink as unlink2 } from "node:fs/promises";
 import { join as join8, dirname as dirname2 } from "node:path";
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { randomBytes as randomBytes3 } from "node:crypto";
 async function readStatus(stateDir) {
   try {
     const raw = await readFile7(join8(stateDir, "backfill.status"), "utf8");
@@ -3456,7 +3962,7 @@ async function readStatus(stateDir) {
 async function writeStatus(stateDir, s) {
   const path = join8(stateDir, "backfill.status");
   await mkdir6(dirname2(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.${randomBytes2(4).toString("hex")}.tmp`;
+  const tmp = `${path}.${process.pid}.${randomBytes3(4).toString("hex")}.tmp`;
   let renamed = false;
   try {
     const fh = await open4(tmp, "wx", 384);
@@ -3479,14 +3985,14 @@ async function writeStatus(stateDir, s) {
 }
 
 // dist/shared/identity-resolver.mjs
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
 import { execFile as execFile2 } from "node:child_process";
 import { open as open5, readFile as readFile8, rename as rename7, unlink as unlink3 } from "node:fs/promises";
 import { join as join13 } from "node:path";
-import { randomBytes as randomBytes4 } from "node:crypto";
+import { randomBytes as randomBytes5 } from "node:crypto";
 
 // dist/shared/data-dir.mjs
-import { readFileSync } from "node:fs";
+import { readFileSync as readFileSync3 } from "node:fs";
 import { basename, join as join10, dirname as dirname3, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir as homedir3 } from "node:os";
@@ -3525,7 +4031,7 @@ function registeredPluginKey(opts = {}) {
 function registryKey(root, claudeHome) {
   try {
     const regPath = join10(claudeHome, "plugins", "installed_plugins.json");
-    const reg = JSON.parse(readFileSync(regPath, "utf8"));
+    const reg = JSON.parse(readFileSync3(regPath, "utf8"));
     const plugins = reg?.plugins;
     if (typeof plugins !== "object" || plugins === null)
       return null;
@@ -3618,10 +4124,10 @@ async function readWindowsUpn(deps = {}) {
 }
 
 // dist/shared/secure-envelope.mjs
-import { randomBytes as randomBytes3, createCipheriv, publicEncrypt, constants, createPublicKey } from "node:crypto";
+import { randomBytes as randomBytes4, createCipheriv, publicEncrypt, constants, createPublicKey } from "node:crypto";
 function seal(plaintext, key) {
-  const aesKey = randomBytes3(32);
-  const iv = randomBytes3(12);
+  const aesKey = randomBytes4(32);
+  const iv = randomBytes4(12);
   const cipher = createCipheriv("aes-256-gcm", aesKey, iv);
   const body = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const tag = cipher.getAuthTag();
@@ -3638,7 +4144,7 @@ function seal(plaintext, key) {
 }
 
 // dist/shared/server-key.mjs
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync4 } from "node:fs";
 import { join as join11 } from "node:path";
 var BAKED_SERVER_KEY = {
   keyid: "env-production-1",
@@ -3655,7 +4161,7 @@ function isServerKeyShape(v) {
 }
 function loadServerKey(deps) {
   const ttl = deps.ttlMs ?? DEFAULT_TTL_MS;
-  const read = deps.readFileImpl ?? ((p) => readFileSync2(p, "utf8"));
+  const read = deps.readFileImpl ?? ((p) => readFileSync4(p, "utf8"));
   try {
     const parsed = JSON.parse(read(join11(deps.cacheDir, CACHE_FILE)));
     if (!isServerKeyShape(parsed) || typeof parsed.fetched_at !== "number")
@@ -3669,7 +4175,7 @@ function loadServerKey(deps) {
 }
 
 // dist/shared/native-identity.mjs
-import { readFileSync as readFileSync3 } from "node:fs";
+import { readFileSync as readFileSync5 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir as homedir4 } from "node:os";
 var CLI_TIMEOUT_MS = 500;
@@ -3690,7 +4196,7 @@ function pick(o, k) {
 }
 function readNativeIdentity(agent, deps = {}) {
   const home = deps.home ?? homedir4();
-  const read = deps.readFileImpl ?? ((p) => readFileSync3(p, "utf8"));
+  const read = deps.readFileImpl ?? ((p) => readFileSync5(p, "utf8"));
   return agent === "claude-code" ? readClaude(home, deps.env ?? process.env, read, deps.claudeStatus ?? defaultClaudeStatus) : readCodex(home, deps.env ?? process.env, read);
 }
 function readClaude(home, env, read, status) {
@@ -3787,7 +4293,7 @@ function decodeJwtPayload(token) {
 }
 
 // dist/shared/identity-cache.mjs
-import { readFileSync as readFileSync4, writeFileSync } from "node:fs";
+import { readFileSync as readFileSync6, writeFileSync } from "node:fs";
 import { join as join12 } from "node:path";
 var cacheFile = (agent) => `identity-cache-v2-${agent}.json`;
 var DEFAULT_TTL_MS2 = 12 * 60 * 60 * 1e3;
@@ -3800,7 +4306,7 @@ var CACHED_IDENTITY_SOURCES = [
 var CACHED_SOURCE_SET = new Set(CACHED_IDENTITY_SOURCES);
 function readIdentityCache(deps) {
   const ttl = deps.ttlMs ?? DEFAULT_TTL_MS2;
-  const read = deps.readFileImpl ?? ((p) => readFileSync4(p, "utf8"));
+  const read = deps.readFileImpl ?? ((p) => readFileSync6(p, "utf8"));
   try {
     const parsed = JSON.parse(read(join12(deps.dir, cacheFile(deps.agent))));
     if (typeof parsed !== "object" || parsed === null)
@@ -3875,7 +4381,7 @@ var IdentityResolver = class {
     const url = await this.git.gitRemoteUrl(cwd);
     if (!url)
       return {};
-    return { repo_url_hash: createHash2("sha256").update(url, "utf8").digest("hex") };
+    return { repo_url_hash: createHash4("sha256").update(url, "utf8").digest("hex") };
   }
   async loadOrCreateInstallId() {
     return withDirLock(this.dir, async () => {
@@ -3908,7 +4414,7 @@ async function readInstallId(path) {
   return typeof id === "string" && id.length > 0 ? id : null;
 }
 async function writeInstallFile(path, body) {
-  const tmp = `${path}.${process.pid}.${randomBytes4(4).toString("hex")}.tmp`;
+  const tmp = `${path}.${process.pid}.${randomBytes5(4).toString("hex")}.tmp`;
   let renamed = false;
   try {
     const fh = await open5(tmp, "wx", 384);
@@ -4034,10 +4540,10 @@ function gitRead(args) {
 }
 
 // dist/shared/schema-version.mjs
-var SCHEMA_VERSION = "1.2.1";
+var SCHEMA_VERSION = "1.2.2";
 
 // dist/shared/plugin-version.mjs
-import { readFileSync as readFileSync5 } from "node:fs";
+import { readFileSync as readFileSync7 } from "node:fs";
 import { join as join14 } from "node:path";
 function pluginVersion() {
   for (const path of [
@@ -4045,7 +4551,7 @@ function pluginVersion() {
     join14(import.meta.dirname, "../../../package.json")
   ]) {
     try {
-      const value = JSON.parse(readFileSync5(path, "utf8"));
+      const value = JSON.parse(readFileSync7(path, "utf8"));
       if (typeof value.version === "string" && value.version !== "")
         return value.version;
     } catch {
@@ -4056,7 +4562,7 @@ function pluginVersion() {
 
 // dist/shared/is-main-module.mjs
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-import { posix as posix2, win32 as win323 } from "node:path";
+import { posix as posix3, win32 as win324 } from "node:path";
 import { realpathSync } from "node:fs";
 function isMainModule(importMetaUrl, argv1, platform = process.platform) {
   if (typeof argv1 !== "string" || argv1.length === 0)
@@ -4064,7 +4570,7 @@ function isMainModule(importMetaUrl, argv1, platform = process.platform) {
   const windows = platform === "win32";
   try {
     const modulePath = real(fileURLToPath2(importMetaUrl, { windows }));
-    const scriptPath = real((windows ? win323 : posix2).resolve(argv1));
+    const scriptPath = real((windows ? win324 : posix3).resolve(argv1));
     return windows ? modulePath.toLowerCase() === scriptPath.toLowerCase() : modulePath === scriptPath;
   } catch {
     return false;

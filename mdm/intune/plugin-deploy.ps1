@@ -33,6 +33,6 @@ $tmp = "$dest.tmp"
 # Never Set-Content -Encoding UTF8: Windows PowerShell 5.1 writes a BOM, and JSON.parse rejects it.
 [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
 # Move-Item -Force deletes $dest first on Windows PowerShell 5.1. A failed move would leave no file, and Intune does not re-run the script.
-if (Test-Path -LiteralPath $dest) { [System.IO.File]::Replace($tmp, $dest, $null) } else { [System.IO.File]::Move($tmp, $dest) }
+if (Test-Path -LiteralPath $dest) { [System.IO.File]::Replace($tmp, $dest, [NullString]::Value) } else { [System.IO.File]::Move($tmp, $dest) }
 Write-FsLog "wrote $dest."
 exit 0

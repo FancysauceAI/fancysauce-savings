@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "features": {
+    "session-summaries": "deny",
+    "attribution-agent": "deny"
+  }
+}

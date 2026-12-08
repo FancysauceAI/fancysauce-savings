@@ -2,6 +2,17 @@
 
 All public releases of `fancysauce-savings`. Most recent first.
 
+## v0.24.6 — 2026-12-08
+
+### Features
+
+- **Device policy can turn features off.** An administrator can put a policy file at `/etc/fancysauce/policy.json` (Windows: `C:\ProgramData\fancysauce\policy.json`). The file is `{"schema_version":1,"features":{...}}`, with each feature set to `allow` or `deny`, and `*` for all features. A `deny` turns the feature off as if the tenant's server flag were off, and no server flag can turn it back on. An `allow` takes effect only when the server flag is on. An invalid or unreadable file turns every feature off. The policy controls session summaries, work-item attribution, and the attribution agent in both runtimes, and session links in the Node collector only. The new `policy-status` command prints the policy file path and the reason for each feature decision. The MDM templates have examples for Jamf, Kandji, and Intune. (#324)
+- **A Claude artifact or Claude Doc ref carries its title.** With the `work-item-attribution` flag on, a `claude/artifact` ref now carries the title of the artifact, so the dashboard can show the title in place of a short id. Only two writes give a title: an Artifact publish or republish, and the birth of a Claude Doc. A read, an edit, or a rename gives no title. The title is cut at 200 characters. The wire version goes from 1.2.1 to 1.2.2. This applies to both runtimes. (FAN-2858, #311)
+
+### Fixes
+
+- **The Intune script replaces an existing settings file on Windows PowerShell 5.1.** Before, the script threw `The path is not of a legal form.` when `50-fancysauce.json` existed and the settings changed, and the PC kept the old settings. (FAN-2953, #329)
+
 ## v0.24.5 — 2026-12-03
 
 ### Fixes

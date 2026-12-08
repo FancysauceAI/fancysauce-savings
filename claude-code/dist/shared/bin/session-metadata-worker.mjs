@@ -497,14 +497,14 @@ var require_graceful_fs = __commonJS({
         return close;
       })(fs.close);
       fs.closeSync = (function(fs$closeSync) {
-        function closeSync3(fd) {
+        function closeSync4(fd) {
           fs$closeSync.apply(fs, arguments);
           resetQueue();
         }
-        Object.defineProperty(closeSync3, previousSymbol, {
+        Object.defineProperty(closeSync4, previousSymbol, {
           value: fs$closeSync
         });
-        return closeSync3;
+        return closeSync4;
       })(fs.closeSync);
       if (/\bgfs4\b/i.test(process.env.NODE_DEBUG || "")) {
         process.on("exit", function() {
@@ -2013,6 +2013,8 @@ async function postBatch(input) {
   const base = input.endpoint.endsWith("/") ? input.endpoint : `${input.endpoint}/`;
   const url = new URL("v1/logs", base);
   const fn = url.protocol === "https:" ? httpsRequest : httpRequest;
+  if (input.beforePost !== void 0 && !await input.beforePost())
+    return { kind: "blocked", status: 0 };
   return await new Promise((resolve2) => {
     let settled = false;
     const settle = (r) => {
@@ -2224,8 +2226,77 @@ function readOneSync(path) {
   };
 }
 
+// dist/shared/feature-policy/features.mjs
+var FEATURES = {
+  // Claude recaps and Codex thread names.
+  "session-summaries": ["fancytab-session-naming"],
+  // The parent session ID on session.start.
+  "session-links": ["fancytab-session-link"],
+  // Ticket and PR references, with the legacy key as a fallback.
+  "work-item-attribution": ["work-item-attribution", "fancytab-github-pr-ref"],
+  // The headless attribution agent and its session names.
+  "attribution-agent": ["attribution-agent"]
+};
+var featureKeys = Object.keys(FEATURES);
+
+// dist/shared/feature-policy/layers/mdm.mjs
+import { closeSync as closeSync2, fstatSync, openSync as openSync2, readSync } from "node:fs";
+function policyValue(policy, feature) {
+  return policy.features?.[feature] ?? policy.features?.["*"];
+}
+var INVALID_POLICY = Object.freeze({ invalid: true });
+function takeTestPolicyPath(argv) {
+  if (true)
+    return void 0;
+  return argv.splice(-2)[1];
+}
+function policyPath() {
+  return process.platform === "win32" ? "C:\\ProgramData\\fancysauce\\policy.json" : "/etc/fancysauce/policy.json";
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function parsePolicy(raw) {
+  try {
+    const doc = JSON.parse(raw);
+    if (!isRecord(doc) || doc.schema_version !== 1 || !isRecord(doc.features))
+      return INVALID_POLICY;
+    const features = {};
+    for (const key of [...featureKeys, "*"]) {
+      if (!Object.hasOwn(doc.features, key))
+        continue;
+      const value = doc.features[key];
+      if (value !== "allow" && value !== "deny")
+        return INVALID_POLICY;
+      features[key] = value;
+    }
+    return { features };
+  } catch {
+    return INVALID_POLICY;
+  }
+}
+function readPolicy(path = policyPath()) {
+  try {
+    const fd = openSync2(path, "r");
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size === 0)
+        return INVALID_POLICY;
+      const raw = Buffer.allocUnsafe(info.size + 1);
+      const bytesRead = readSync(fd, raw, 0, raw.length, 0);
+      if (bytesRead !== info.size)
+        return INVALID_POLICY;
+      return parsePolicy(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw.subarray(0, bytesRead)));
+    } finally {
+      closeSync2(fd);
+    }
+  } catch (error) {
+    return error.code === "ENOENT" ? {} : INVALID_POLICY;
+  }
+}
+
 // dist/shared/whoami/cache.mjs
-import { closeSync as closeSync2, mkdirSync, openSync as openSync2, readFileSync as readFileSync3, readdirSync, renameSync, rmSync as rmSync2, statSync as statSync3, writeSync as writeSync2 } from "node:fs";
+import { closeSync as closeSync3, mkdirSync, openSync as openSync3, readFileSync as readFileSync3, readdirSync, renameSync, rmSync as rmSync2, statSync as statSync3, writeSync as writeSync2 } from "node:fs";
 import { createHash as createHash2, randomBytes } from "node:crypto";
 var WHOAMI_SCHEMA_VERSION = 1;
 var SUCCESS_TTL_MS = 6 * 60 * 60 * 1e3;
@@ -2404,11 +2475,19 @@ function parseKey(v) {
   };
 }
 
-// dist/shared/whoami/flags.mjs
-var PLUGIN_FLAG_SESSION_NAMING = "fancytab-session-naming";
+// dist/shared/feature-policy/layers/server.mjs
 var PLUGIN_FLAGS_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
 var NO_PLUGIN_FLAGS = Object.freeze({});
-function metadataGrantSkipReason(opts = {}) {
+function freshFlags(entry, now) {
+  const fetchedAt = entry?.plugin_flags_fetched_at;
+  if (entry?.plugin_flags === void 0 || fetchedAt === void 0)
+    return NO_PLUGIN_FLAGS;
+  if (!Number.isFinite(fetchedAt) || fetchedAt > now || now - fetchedAt > PLUGIN_FLAGS_MAX_AGE_MS) {
+    return NO_PLUGIN_FLAGS;
+  }
+  return entry.plugin_flags;
+}
+function metadataGrantFlags(opts) {
   const resolved = resolveCredentialSync({
     ...opts.paths !== void 0 ? { paths: opts.paths } : {},
     ...opts.env !== void 0 ? { env: opts.env } : {}
@@ -2432,11 +2511,63 @@ function metadataGrantSkipReason(opts = {}) {
     return "grant_unbound";
   if (entry.result !== void 0 && entry.grant_binding.tenant_assertion !== entry.result.tenant_id || opts.expectedTenantId !== void 0 && entry.grant_binding.tenant_assertion !== opts.expectedTenantId)
     return "tenant_mismatch";
-  const fetchedAt = entry.plugin_flags_fetched_at;
-  const now = opts.now ?? Date.now();
-  if (entry.plugin_flags === void 0 || fetchedAt === void 0 || !Number.isFinite(fetchedAt) || fetchedAt > now || now - fetchedAt > PLUGIN_FLAGS_MAX_AGE_MS || entry.plugin_flags[PLUGIN_FLAG_SESSION_NAMING] !== true)
-    return "flag_off";
-  return null;
+  return freshFlags(entry, opts.now ?? Date.now());
+}
+
+// dist/shared/feature-policy/resolve.mjs
+function policyLayers(policy) {
+  return [{ name: "mdm-policy", valueFor: (feature) => policyValue(policy, feature) }];
+}
+function resolveFeature(feature, flags, policy) {
+  if (policy.invalid)
+    return { feature, on: false, decidedBy: "invalid-policy" };
+  const key = FEATURES[feature].find((key2) => Object.hasOwn(flags, key2));
+  const serverOn = key !== void 0 && flags[key] === true;
+  for (const layer of policyLayers(policy)) {
+    const value = layer.valueFor(feature);
+    if (value === "deny")
+      return { feature, on: false, decidedBy: layer.name };
+    if (value === "allow" && serverOn)
+      return { feature, on: true, decidedBy: layer.name };
+    if (value === "allow")
+      break;
+  }
+  return { feature, on: serverOn, decidedBy: "server-flag" };
+}
+function policyDenied(resolution) {
+  return !resolution.on && (resolution.decidedBy === "mdm-policy" || resolution.decidedBy === "invalid-policy");
+}
+function metadataGrantResolution(opts, policy) {
+  const flags = metadataGrantFlags(opts);
+  if (typeof flags === "string")
+    return flags;
+  return resolveFeature("session-summaries", flags, policy);
+}
+function metadataGrantResolutionSkipReason(summaries) {
+  if (typeof summaries === "string")
+    return summaries;
+  return summaries.on ? null : policyDenied(summaries) ? "policy_denied" : "flag_off";
+}
+function metadataFeature(event) {
+  if (event.event_type === "session.recap")
+    return "session-summaries";
+  if (event.event_type === "session.attribution" && event.source === "attribution.runner" && event.attributes.source === "agent-matched")
+    return "attribution-agent";
+  if (event.event_type !== "session.name")
+    return void 0;
+  if (event.source === "attribution.runner" && event.attributes.name_origin === "attribution_agent" && !Object.hasOwn(event.attributes, "naming_schema_version"))
+    return "attribution-agent";
+  return "session-summaries";
+}
+function allowsMetadata(event, { summaries, policy }) {
+  const feature = metadataFeature(event);
+  if (feature === void 0)
+    return true;
+  if (policyDenied(resolveFeature(feature, {}, policy)))
+    return false;
+  if (feature === "attribution-agent")
+    return true;
+  return summaries.feature === feature && summaries.on;
 }
 
 // dist/shared/session-metadata/skip.mjs
@@ -2571,6 +2702,7 @@ var DAY = 24 * 60 * 60 * 1e3;
 var WEEK = 7 * DAY;
 var CAP = 100 * 1024 * 1024;
 async function recordMetadataSkip(opts) {
+  const wireReason = opts.reason === "policy_denied" ? "flag_off" : opts.reason;
   const now = opts.now ?? Date.now();
   const at = new Date(now).toISOString();
   const root = join5(opts.dataDir, "session-metadata", ".skipped");
@@ -2586,13 +2718,13 @@ async function recordMetadataSkip(opts) {
       old = JSON.parse(await readFile3(path, "utf8"));
     } catch {
     }
-    const sentAt = old?.event_sent_at?.[opts.reason];
+    const sentAt = old?.event_sent_at?.[wireReason];
     const sentMs = sentAt === void 0 ? Number.NaN : Date.parse(sentAt);
     const send = !Number.isFinite(sentMs) || now - sentMs >= DAY;
     const next = {
       last_reason: opts.reason,
       last_at: at,
-      event_sent_at: { ...old?.event_sent_at ?? {}, ...send ? { [opts.reason]: at } : {} }
+      event_sent_at: { ...old?.event_sent_at ?? {}, ...send ? { [wireReason]: at } : {} }
     };
     await writeFile3(path, JSON.stringify(next), { encoding: "utf8", mode: 384 });
     await new HealthState(opts.dataDir).recordMetadataSkip(opts.reason);
@@ -2605,7 +2737,7 @@ async function recordMetadataSkip(opts) {
         replay: "none",
         sequence: 0,
         timestamp_ns: BigInt(now) * 1000000n,
-        attributes: { skip_reason: opts.reason }
+        attributes: { skip_reason: wireReason }
       };
       const line = JSON.stringify({ ...event, timestamp_ns: event.timestamp_ns.toString() });
       await new Queue(join5(opts.dataDir, "outbound"), CAP).append([line]);
@@ -2613,6 +2745,8 @@ async function recordMetadataSkip(opts) {
   } finally {
     await release();
   }
+  if (opts.reason === "policy_denied")
+    return;
   for (const agent of await readdir(root, { withFileTypes: true }).catch(() => [])) {
     if (!agent.isDirectory())
       continue;
@@ -2647,6 +2781,44 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 // dist/shared/types.mjs
 var WORK_REF_FIELDS = ["system", "kind", "id", "scope", "source"];
 var MAX_REFS_PER_EVENT = 10;
+var CLAUDE_ARTIFACT_REF = {
+  system: "claude",
+  kind: "artifact",
+  scope: "claude.ai",
+  source: "tool_output"
+};
+var ARTIFACT_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function isArtifactUUID(value) {
+  return typeof value === "string" && ARTIFACT_UUID.test(value);
+}
+function workRefTitle(ref, value) {
+  if (typeof value !== "string" || ref.system !== CLAUDE_ARTIFACT_REF.system || ref.kind !== CLAUDE_ARTIFACT_REF.kind || ref.scope !== CLAUDE_ARTIFACT_REF.scope || ref.source !== CLAUDE_ARTIFACT_REF.source || !isArtifactUUID(ref.id) || ref.id !== ref.id.toLowerCase())
+    return void 0;
+  let title = "";
+  let previousSpace = true;
+  let size = 0;
+  for (const scalar of value) {
+    const code = scalar.codePointAt(0);
+    const space = code <= 31 || code >= 127 && code <= 159 || new RegExp("\\p{White_Space}", "u").test(scalar);
+    if (space && previousSpace)
+      continue;
+    title += space ? " " : code >= 55296 && code <= 57343 ? "\uFFFD" : scalar;
+    previousSpace = space;
+    size += 1;
+    if (size === 200)
+      break;
+  }
+  return title.replace(/ $/u, "") || void 0;
+}
+function flatWorkRefTitle(attrs) {
+  return workRefTitle({
+    system: attrs.ref_system,
+    kind: attrs.ref_kind,
+    id: attrs.ref_id,
+    scope: attrs.ref_scope,
+    source: attrs.ref_source
+  }, attrs.ref_title);
+}
 function workRefField(item, field) {
   if (typeof item !== "object" || item === null)
     return void 0;
@@ -2664,6 +2836,9 @@ function validateWorkRefList(value) {
         return void 0;
       ref[field] = fieldValue;
     }
+    const title = workRefTitle(ref, workRefField(item, "title"));
+    if (title !== void 0)
+      ref.title = title;
     refs.push(ref);
   }
   return refs;
@@ -3817,7 +3992,7 @@ async function captureMetadata(input) {
   return { kind: "captured", staged: result.payloads.length };
 }
 async function deliverMetadata(input) {
-  if (input.flags[PLUGIN_FLAG_SESSION_NAMING] !== true)
+  if (!input.enabled)
     return { published: 0 };
   let published = 0;
   const deliveredIds = [];
@@ -3941,6 +4116,7 @@ var ATTR_TYPE = {
   ref_id: "string",
   ref_scope: "string",
   ref_source: "string",
+  ref_title: "string",
   refs: "ref_list",
   // subagent.{start,complete}
   agent_id: "string",
@@ -4062,8 +4238,13 @@ var RESOURCE_ATTRIBUTE_KEYS = [
   "fancysauce.user.identity_source",
   "fancysauce.secure_envelope"
 ];
-function encodeOtlp(events, resource, observedTimeUnixNano) {
+function encodeOtlp(events, resource, decision, observedTimeUnixNano) {
+  for (const event of events) {
+    if (!allowsMetadata(event, decision))
+      throw new Error(`feature policy refused ${event.event_type}`);
+  }
   const observed = observedTimeUnixNano ?? BigInt(Date.now()) * 1000000n;
+  const records = events.map((event) => encodeLogRecord(event, observed));
   return {
     resourceLogs: [
       {
@@ -4071,7 +4252,7 @@ function encodeOtlp(events, resource, observedTimeUnixNano) {
         scopeLogs: [
           {
             scope: { name: "fancysauce.plugin", version: resource["service.version"] },
-            logRecords: events.map((e) => encodeLogRecord(e, observed))
+            logRecords: records
           }
         ]
       }
@@ -4088,6 +4269,9 @@ function encodeResourceAttributes(r) {
   }
   return out;
 }
+function encodedLogRecordBytes(event, observedTimeUnixNano) {
+  return Buffer.byteLength(JSON.stringify(encodeLogRecord(event, observedTimeUnixNano)), "utf8");
+}
 function encodeLogRecord(event, observedTimeUnixNano) {
   validateSessionMetadataLimits(event);
   const attrs = [
@@ -4101,7 +4285,14 @@ function encodeLogRecord(event, observedTimeUnixNano) {
   }
   attrs.push({ key: "fancysauce.sequence", value: encodeAnyValue("fancysauce.sequence", event.sequence) });
   for (const [key, val] of Object.entries(event.attributes)) {
+    if (key === "ref_title")
+      continue;
     attrs.push({ key, value: encodeAnyValue(key, val) });
+  }
+  if (event.event_type === "tool_call.complete") {
+    const title = flatWorkRefTitle(event.attributes);
+    if (title !== void 0)
+      attrs.push({ key: "ref_title", value: encodeAnyValue("ref_title", title) });
   }
   const record = {
     timeUnixNano: event.timestamp_ns.toString(),
@@ -4190,6 +4381,8 @@ function encodeAnyValue(key, v) {
           const value = ref[field];
           return { key: field, value: { stringValue: value } };
         });
+        if (ref.title !== void 0)
+          fields.push({ key: "title", value: { stringValue: ref.title } });
         return { kvlistValue: { values: fields } };
       });
       return { arrayValue: { values } };
@@ -4205,7 +4398,7 @@ import { open as open5, stat as stat3 } from "node:fs/promises";
 import { createHash as createHash4 } from "node:crypto";
 
 // dist/shared/schema-version.mjs
-var SCHEMA_VERSION = "1.2.1";
+var SCHEMA_VERSION = "1.2.2";
 
 // dist/shared/plugin-version.mjs
 import { readFileSync as readFileSync4 } from "node:fs";
@@ -4257,10 +4450,10 @@ function mayContainRecap(bytes) {
 var CLAUDE_READ_CHUNK_BYTES = 1024 * 1024;
 var MAX_ENCODED_RECAP_LINE_BYTES = MAX_RECAP_BYTES * 6 + 64 * 1024;
 var CLAUDE_READ_WINDOW_BYTES = MAX_ENCODED_RECAP_LINE_BYTES + 64 * 1024;
-function createClaudeMetadataReader(options = {}) {
-  return { read: (state, diagnostic) => readClaudeTranscript(state, diagnostic, options.catchUp === true, options.budget) };
+function createClaudeMetadataReader(options) {
+  return { read: (state, diagnostic) => readClaudeTranscript(state, options.decision, diagnostic, options.catchUp === true, options.budget) };
 }
-async function readClaudeTranscript(state, diagnostic, catchUp = false, budget = { remainingBytes: METADATA_READ_BUDGET_BYTES }) {
+async function readClaudeTranscript(state, decision, diagnostic, catchUp = false, budget = { remainingBytes: METADATA_READ_BUDGET_BYTES }) {
   if (budget.remainingBytes <= 0)
     return { payloads: [], nextState: state };
   if (state.agent !== "claude-code")
@@ -4322,7 +4515,7 @@ async function readClaudeTranscript(state, diagnostic, catchUp = false, budget =
         incrementDiagnostic(diagnosticCounts, "blocked-capture");
         return;
       }
-      payloads.push(buildPayload(readState, recap, timestamp.nanoseconds, observedTime, resource));
+      payloads.push(buildPayload(readState, recap, timestamp.nanoseconds, observedTime, resource, decision));
       capturedBytes += Buffer.byteLength(recap.content, "utf8");
       return catchUp && (capturedBytes >= MAX_RECAP_BYTES || payloads.length >= 128);
     },
@@ -4559,7 +4752,7 @@ function parseAwaySummary(line) {
   } catch {
     return null;
   }
-  if (!isRecord(value) || value.type !== "system" || value.subtype !== "away_summary" || value.isSidechain === true) {
+  if (!isRecord2(value) || value.type !== "system" || value.subtype !== "away_summary" || value.isSidechain === true) {
     return null;
   }
   if (typeof value.uuid !== "string" || !UUID_RE.test(value.uuid)) {
@@ -4583,7 +4776,7 @@ function parseAwaySummary(line) {
     content: value.content
   } };
 }
-function buildPayload(state, recap, timestampNanoseconds, observedTime, resource) {
+function buildPayload(state, recap, timestampNanoseconds, observedTime, resource, decision) {
   const contentBytes = Buffer.byteLength(recap.content, "utf8");
   if (contentBytes > MAX_RECAP_BYTES) {
     throw new Error(`Claude recap exceeds ${MAX_RECAP_BYTES} decoded bytes`);
@@ -4595,13 +4788,12 @@ function buildPayload(state, recap, timestampNanoseconds, observedTime, resource
     timestampNanoseconds,
     observedTime,
     contentHash,
-    contentBytes,
-    resource
+    contentBytes
   });
   if (chunks.length > MAX_RECAP_CHUNKS) {
     throw new Error(`Claude recap exceeds ${MAX_RECAP_CHUNKS} chunks`);
   }
-  const envelope = encodeOtlp(chunks, resource, observedTime);
+  const envelope = encodeOtlp(chunks, resource, decision, observedTime);
   const eventUuid = chunks[0].event_uuid;
   return {
     payload_id: eventUuid,
@@ -4633,7 +4825,12 @@ function splitForCount(input, codePoints, chunkCount) {
   do {
     let low = start + (start === codePoints.length ? 0 : 1);
     const emptyEvent = makeEvent(input, "", chunkIndex, chunkCount);
-    const emptyRecordBytes = encodedRecordBytes(emptyEvent, input.resource, input.observedTime);
+    let emptyRecordBytes;
+    try {
+      emptyRecordBytes = encodedLogRecordBytes(emptyEvent, input.observedTime);
+    } catch {
+      emptyRecordBytes = Number.POSITIVE_INFINITY;
+    }
     const maxTextBytes = Math.max(1, MAX_ENCODED_LOG_RECORD_BYTES - emptyRecordBytes + 2);
     let high = Math.min(codePoints.length, start + maxTextBytes);
     let best = start;
@@ -4691,15 +4888,6 @@ function makeEvent(input, text, chunkIndex, chunkCount) {
     attributes
   };
 }
-function encodedRecordBytes(event, resource, observedTime) {
-  try {
-    const envelope = encodeOtlp([event], resource, observedTime);
-    const record = envelope.resourceLogs[0].scopeLogs[0].logRecords[0];
-    return Buffer.byteLength(JSON.stringify(record), "utf8");
-  } catch {
-    return Number.POSITIVE_INFINITY;
-  }
-}
 function parseTimestamp(value) {
   const match = RFC3339_RE.exec(value);
   if (match === null)
@@ -4712,7 +4900,7 @@ function parseTimestamp(value) {
     nanoseconds: BigInt(milliseconds) * 1000000n + BigInt(fraction || "0")
   };
 }
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -4761,10 +4949,10 @@ function createCodexThreadNameReader(options) {
       for (const { key } of pending)
         batchResults.set(key, names.get(key) ?? null);
     },
-    read: (state, diagnostic) => readCodexThreadName(state, options.codexHome, helperPath, nodeVersion, diagnostic, unavailableDiagnostics, batchResults)
+    read: (state, diagnostic) => readCodexThreadName(state, options.codexHome, helperPath, nodeVersion, options.decision, diagnostic, unavailableDiagnostics, batchResults)
   };
 }
-async function readCodexThreadName(state, codexHome, helperPath, nodeVersion, diagnostic, unavailableDiagnostics, batchResults) {
+async function readCodexThreadName(state, codexHome, helperPath, nodeVersion, decision, diagnostic, unavailableDiagnostics, batchResults) {
   if (state.agent !== "codex-cli" || state.first_name_observation !== void 0) {
     return { payloads: [], nextState: state };
   }
@@ -4792,7 +4980,7 @@ async function readCodexThreadName(state, codexHome, helperPath, nodeVersion, di
   batchResults?.delete(key);
   if (!isValidName(name))
     return { payloads: [], nextState: state };
-  const payload = buildNamePayload(state, name, observedTime);
+  const payload = buildNamePayload(state, name, observedTime, decision);
   return {
     payloads: [payload],
     nextState: {
@@ -4881,7 +5069,7 @@ function lookupKey(threadId, rolloutPath) {
 function isValidName(name) {
   return name !== null && name.length > 0 && Array.from(name).length <= MAX_NAME_CODE_POINTS;
 }
-function buildNamePayload(state, name, observedTime) {
+function buildNamePayload(state, name, observedTime, decision) {
   const event = {
     event_uuid: uuidV5Url([
       "fancysauce/session-name/v1",
@@ -4902,7 +5090,7 @@ function buildNamePayload(state, name, observedTime) {
       expected_tenant_id: state.tenant_id
     }
   };
-  const envelope = encodeOtlp([event], resourceAttributes(state), observedTime);
+  const envelope = encodeOtlp([event], resourceAttributes(state), decision, observedTime);
   return {
     payload_id: event.event_uuid,
     event_uuid: event.event_uuid,
@@ -5083,18 +5271,20 @@ async function runSessionMetadataWorker(opts) {
   }
   let grantSkipReason = null;
   const grant = () => {
+    const policy = readPolicy(opts.testHooks?.policyPath);
     const current = resolveCredentialSync();
-    const reason = metadataGrantSkipReason({
+    const summaries = metadataGrantResolution({
       apiEndpoint,
       ingestEndpoint: opts.endpoint,
       expectedTenantId: tenantId,
       credentialFingerprint: fingerprint
-    });
+    }, policy);
+    const reason = metadataGrantResolutionSkipReason(summaries);
     if (reason !== null)
       grantSkipReason = reason;
-    if (current === null || reason !== null)
+    if (current === null || typeof summaries === "string" || !summaries.on)
       return null;
-    return { resolved: current };
+    return { resolved: current, decision: { summaries, policy } };
   };
   const initialGrant = grant();
   if (initialGrant === null) {
@@ -5182,13 +5372,13 @@ async function runSessionMetadataWorker(opts) {
       await state.write(enabled);
     const outbox = new MetadataOutbox(join13(bindingDir, "outbox"), void 0, metadataDir, void 0, capacity);
     const readBudget = { remainingBytes: opts.testHooks?.readBudgetBytes ?? METADATA_READ_BUDGET_BYTES };
-    const claudeReader = createClaudeMetadataReader({ catchUp: opts.scheduled, budget: readBudget });
+    const claudeReader = createClaudeMetadataReader({ catchUp: opts.scheduled, budget: readBudget, decision: currentGrant.decision });
     const codexReaders = /* @__PURE__ */ new Map();
     const codexReaderForHome = (codexHome) => {
       const existingReader = codexReaders.get(codexHome);
       if (existingReader !== void 0)
         return existingReader;
-      const reader = createCodexThreadNameReader({ codexHome });
+      const reader = createCodexThreadNameReader({ codexHome, decision: currentGrant.decision });
       codexReaders.set(codexHome, reader);
       return reader;
     };
@@ -5307,7 +5497,7 @@ async function runSessionMetadataWorker(opts) {
         const currentGrant2 = grant();
         if (currentGrant2 === null)
           return Promise.resolve("retryable");
-        return publishPayload(payload, opts.endpoint, currentGrant2.resolved.token);
+        return publishPayload(payload, opts.endpoint, currentGrant2.resolved.token, () => grant() !== null);
       });
       const backoff = new BackoffState(bindingBackoffDir(bindingIdentity));
       const backoffSnapshot = await backoff.read();
@@ -5349,9 +5539,8 @@ async function runSessionMetadataWorker(opts) {
     await activeIndex?.save(processedDirs);
     if (releaseWorkerLock !== void 0)
       await releaseWorkerLock();
-    if (!opts.retainLease) {
+    if (!opts.retainLease)
       releaseLeaseIfHolder(workerLeasePath, process.pid);
-    }
   }
 }
 function isNodeError3(error, code) {
@@ -5391,7 +5580,7 @@ async function deliverBoundOutboxes(input) {
     const deliver = async () => {
       const result2 = await deliverMetadata({
         outbox: source.outbox,
-        flags: { [PLUGIN_FLAG_SESSION_NAMING]: true },
+        enabled: true,
         publish: input.publish,
         isGrantValid: input.isGrantValid
       });
@@ -5546,13 +5735,14 @@ function initialState(opts, fingerprint, tenantId, captureStartedAt, effectiveCo
     pending_payload_ids: []
   };
 }
-async function publishPayload(payload, endpoint, credential) {
+async function publishPayload(payload, endpoint, credential, beforePost) {
   const bodyBytes = Buffer.from(JSON.stringify(payload.envelope), "utf8");
   const result = await postBatch({
     endpoint,
     credential,
     bodyBytes,
-    gzip: bodyBytes.length > 8192
+    gzip: bodyBytes.length > 8192,
+    beforePost
   });
   if (result.kind === "ok")
     return "ok";
@@ -5564,6 +5754,7 @@ async function publishPayload(payload, endpoint, credential) {
   return "retryable";
 }
 function argsFromProcess(argv) {
+  const policyPath2 = takeTestPolicyPath(argv);
   const get = (name) => {
     const index = argv.indexOf(name);
     return index >= 0 ? argv[index + 1] : void 0;
@@ -5587,7 +5778,8 @@ function argsFromProcess(argv) {
     ...get("--credential-fingerprint") ? { credentialFingerprint: get("--credential-fingerprint") } : {},
     ...get("--expected-tenant-id") ? { expectedTenantId: get("--expected-tenant-id") } : {},
     ...get("--grant-observed-at") ? { grantObservedAt: get("--grant-observed-at") } : {},
-    ...argv.includes("--settle") ? { settle: true } : {}
+    ...argv.includes("--settle") ? { settle: true } : {},
+    ...policyPath2 === void 0 ? {} : { testHooks: { policyPath: policyPath2 } }
   };
 }
 var isMain = isMainModule(import.meta.url, process.argv[1]);

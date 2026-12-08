@@ -74,6 +74,13 @@ The script prints each message and also appends it to `C:\ProgramData\fancysauce
 
 The marketplace URL in the rendered script acts as a credential. Treat the script like a secret. If you rotate the key, replace the script in Intune, because the URL changes.
 
+## Deploy the device feature policy
+
+1. Set your rules in [policy.json](policy.json). Save the file as UTF-8 without a byte-order mark.
+2. Include it in a Win32 app assigned to devices. Set **Install behavior** to **System**. Create `C:\ProgramData\fancysauce` and install the file there as `policy.json`.
+3. Set the directory and file ACLs to grant full control to SYSTEM and Administrators. Grant standard users read access to the file and read and traverse access to the directory and remove any rules that let them modify either path.
+4. Use a file detection rule for `C:\ProgramData\fancysauce\policy.json`. Run the [status check](../README.md#deploy-a-device-feature-policy) as the collector's user.
+
 ## Credentials arm: Win32 app
 
 The sections below describe the original arm: a Win32 app that writes a per-user `credentials.json`, and a `managed-settings.json` that registers the public marketplace.

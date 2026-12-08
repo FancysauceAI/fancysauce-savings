@@ -185,6 +185,12 @@ set to the arm you are packaging. Replace `fs_ingest_REPLACE_ME` in
 
 </details>
 
+## Deploy the device feature policy
+
+1. Set your rules in [policy.json](policy.json).
+2. Add the file to a package at `/etc/fancysauce/policy.json` and deploy it with a device-scoped Jamf policy. Use `root:wheel` ownership, mode `0644` on the file, and mode `0755` on the parent directory.
+3. Run the [status check](../README.md#deploy-a-device-feature-policy) as the collector's user.
+
 ## Step 4: Deploy the package via Jamf policy
 
 1. Upload the built `.pkg` to Jamf Pro.

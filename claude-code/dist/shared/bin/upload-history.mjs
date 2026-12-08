@@ -2038,6 +2038,7 @@ function defaultPolicy() {
       "ref_id",
       "ref_scope",
       "ref_source",
+      "ref_title",
       "refs"
     ]),
     "tool_call.failed": Object.freeze([
@@ -3539,6 +3540,44 @@ function isReplayMarker(value) {
 }
 var WORK_REF_FIELDS = ["system", "kind", "id", "scope", "source"];
 var MAX_REFS_PER_EVENT = 10;
+var CLAUDE_ARTIFACT_REF = {
+  system: "claude",
+  kind: "artifact",
+  scope: "claude.ai",
+  source: "tool_output"
+};
+var ARTIFACT_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function isArtifactUUID(value) {
+  return typeof value === "string" && ARTIFACT_UUID.test(value);
+}
+function workRefTitle(ref, value) {
+  if (typeof value !== "string" || ref.system !== CLAUDE_ARTIFACT_REF.system || ref.kind !== CLAUDE_ARTIFACT_REF.kind || ref.scope !== CLAUDE_ARTIFACT_REF.scope || ref.source !== CLAUDE_ARTIFACT_REF.source || !isArtifactUUID(ref.id) || ref.id !== ref.id.toLowerCase())
+    return void 0;
+  let title = "";
+  let previousSpace = true;
+  let size = 0;
+  for (const scalar of value) {
+    const code = scalar.codePointAt(0);
+    const space = code <= 31 || code >= 127 && code <= 159 || new RegExp("\\p{White_Space}", "u").test(scalar);
+    if (space && previousSpace)
+      continue;
+    title += space ? " " : code >= 55296 && code <= 57343 ? "\uFFFD" : scalar;
+    previousSpace = space;
+    size += 1;
+    if (size === 200)
+      break;
+  }
+  return title.replace(/ $/u, "") || void 0;
+}
+function flatWorkRefTitle(attrs) {
+  return workRefTitle({
+    system: attrs.ref_system,
+    kind: attrs.ref_kind,
+    id: attrs.ref_id,
+    scope: attrs.ref_scope,
+    source: attrs.ref_source
+  }, attrs.ref_title);
+}
 function workRefField(item, field) {
   if (typeof item !== "object" || item === null)
     return void 0;
@@ -3556,6 +3595,9 @@ function validateWorkRefList(value) {
         return void 0;
       ref[field] = fieldValue;
     }
+    const title = workRefTitle(ref, workRefField(item, "title"));
+    if (title !== void 0)
+      ref.title = title;
     refs.push(ref);
   }
   return refs;
@@ -3647,6 +3689,9 @@ function toolCallComplete(a) {
   if (refKeys.every((key) => typeof a[key] === "string" && a[key] !== "")) {
     for (const key of refKeys)
       out[key] = a[key];
+    const title = flatWorkRefTitle(a);
+    if (title !== void 0)
+      out.ref_title = title;
   } else {
     const refs = filteredRefs(a.refs);
     if (refs)
@@ -3812,8 +3857,21 @@ import { promisify } from "node:util";
 var gzipAsync = promisify(gzip);
 var MAX_RESPONSE_BYTES = 64 * 1024;
 
-// dist/shared/session-metadata/schedule.mjs
-init_runner_env();
+// dist/shared/feature-policy/features.mjs
+var FEATURES = {
+  // Claude recaps and Codex thread names.
+  "session-summaries": ["fancytab-session-naming"],
+  // The parent session ID on session.start.
+  "session-links": ["fancytab-session-link"],
+  // Ticket and PR references, with the legacy key as a fallback.
+  "work-item-attribution": ["work-item-attribution", "fancytab-github-pr-ref"],
+  // The headless attribution agent and its session names.
+  "attribution-agent": ["attribution-agent"]
+};
+var featureKeys = Object.keys(FEATURES);
+
+// dist/shared/feature-policy/layers/mdm.mjs
+var INVALID_POLICY = Object.freeze({ invalid: true });
 
 // dist/shared/whoami/credential.mjs
 init_credential_paths();
@@ -3823,9 +3881,12 @@ var SUCCESS_TTL_MS = 6 * 60 * 60 * 1e3;
 var ERROR_TTL_MS = 15 * 60 * 1e3;
 var TMP_ORPHAN_MAX_AGE_MS = 60 * 60 * 1e3;
 
-// dist/shared/whoami/flags.mjs
+// dist/shared/feature-policy/layers/server.mjs
 var PLUGIN_FLAGS_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
 var NO_PLUGIN_FLAGS = Object.freeze({});
+
+// dist/shared/session-metadata/schedule.mjs
+init_runner_env();
 
 // dist/shared/session-metadata/state.mjs
 var import_proper_lockfile4 = __toESM(require_proper_lockfile(), 1);

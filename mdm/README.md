@@ -54,6 +54,27 @@ Write this file system-wide. On macOS:
   and fail on every event. If any machine in your fleet runs a Claude Code older
   than the 2.1.141 floor above, confirm usage analytics on one of them first.
 
+### Deploy a device feature policy
+
+Deploy the example [policy.json](jamf/policy.json) to `/etc/fancysauce/policy.json` on macOS or Linux, or the fixed path `C:\ProgramData\fancysauce\policy.json` on Windows. On macOS use `root:wheel` ownership, file mode `0644`, and directory mode `0755`. On Windows grant SYSTEM and Administrators full control, and give standard users read access to the file and read and traverse access to the directory. Only administrators may modify the file or directory. The policy contains no credentials. Replace the file atomically when updating it.
+
+1. Choose `allow` or `deny` for each feature you manage. An explicit key overrides `"*"`. An omitted key uses the wildcard when present, then the server flag.
+2. Deploy using the [Jamf](jamf/README.md#deploy-the-device-feature-policy), [Kandji](kandji/README.md#deploy-the-device-feature-policy), or [Intune](intune/README.md#deploy-the-device-feature-policy) steps.
+3. Run `fancysauce policy-status` with the Go collector or `node dist/shared/bin/policy-status.mjs` from a Node plugin installation. Run it as the collector's user. Check the system path and the layer beside each feature.
+
+| Policy key | Controls |
+|---|---|
+| `session-summaries` | Claude recaps and Codex thread names. A deny holds pending payloads in the local metadata outbox. The collector can send them after you lift the deny. |
+| `session-links` | Parent session IDs in the Node collector. |
+| `work-item-attribution` | Ticket and pull request references. |
+| `attribution-agent` | The headless attribution agent, the session names it produces, and its agent-matched session attribution. The worker's spend row still sends. |
+
+A server flag must be on for an allow to take effect. An absent policy uses the server flags.
+
+A broken or unreadable policy file denies every feature. It holds pending recaps and names in the session-metadata outbox. Queued attribution-agent results are dropped, so usage data keeps flowing.
+
+An explicit deny of `session-summaries` in a valid policy also holds pending recaps and names. Lifting a deny works like turning the server flag back on. The collector can then capture and send data written during the deny.
+
 ### 2. Give each user a credential — the credentials file
 
 Write a per-user JSON file. macOS path (either is read; the system path wins if both exist):
@@ -397,13 +418,13 @@ script deletes that file outright — the name is exclusively ours.
 `/etc/fancysauce/claude-code.pin` is one line, root-owned, mode `0644`:
 
 ```
-v0.24.4 5e0dd0b08e8eaa169a51cdcc285f117bdccbf2c6
+v0.24.5 ed2946839361e0bc11c0d03ee4287e0e9546f78f
 ```
 
 Resolve the sha for a tag with:
 
 ```sh
-git ls-remote https://github.com/FancysauceAI/fancysauce-savings.git 'refs/tags/v0.24.4^{}'
+git ls-remote https://github.com/FancysauceAI/fancysauce-savings.git 'refs/tags/v0.24.5^{}'
 ```
 
 To float on the newest release instead, the pin is the single word `latest`.

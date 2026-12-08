@@ -59,6 +59,12 @@ user's email inlined — no package, no configuration profile, no LaunchAgent.
 (Jamf, by contrast, only substitutes `$EMAIL` inside configuration-profile
 payloads, which forces a three-artifact dance — see `../jamf/README.md`.)
 
+## Deploy the device feature policy
+
+1. Set your rules in [policy.json](policy.json).
+2. Include the file in a custom package and install it on your device Blueprint. Set the destination to `/etc/fancysauce/policy.json`. Set ownership to `root:wheel`, file mode to `0644`, and directory mode to `0755`.
+3. Run the [status check](../README.md#deploy-a-device-feature-policy) as the collector's user.
+
 ## Prerequisites
 
 - Kandji with permission to add Custom Script library items.
@@ -86,11 +92,11 @@ Open `deploy.sh` and set the configuration values at the top:
 ```sh
 INGEST_TOKEN="fs_ingest_REPLACE_ME" # replace with your ingest token
 IDENTITY_TYPE="full"
-CODEX_TAG="v0.24.4"                 # pinned plugin release for Codex usage analytics
-CODEX_SHA="5e0dd0b08e8eaa169a51cdcc285f117bdccbf2c6"   # commit sha of CODEX_TAG
+CODEX_TAG="v0.24.5"                 # pinned plugin release for Codex usage analytics
+CODEX_SHA="ed2946839361e0bc11c0d03ee4287e0e9546f78f"   # commit sha of CODEX_TAG
 CC_MODE="managed-hooks"             # plugin | managed-hooks
-CC_TAG="v0.24.4"                    # pinned plugin release for Claude Code usage analytics
-CC_SHA="5e0dd0b08e8eaa169a51cdcc285f117bdccbf2c6"   # commit sha of CC_TAG
+CC_TAG="v0.24.5"                    # pinned plugin release for Claude Code usage analytics
+CC_SHA="ed2946839361e0bc11c0d03ee4287e0e9546f78f"   # commit sha of CC_TAG
 CC_SESSION_END_TIMEOUT="5"          # seconds, 2-60; raises the shared SessionEnd budget
 ```
 

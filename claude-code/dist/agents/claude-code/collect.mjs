@@ -536,14 +536,14 @@ var require_graceful_fs = __commonJS({
         return close;
       })(fs.close);
       fs.closeSync = (function(fs$closeSync) {
-        function closeSync4(fd) {
+        function closeSync5(fd) {
           fs$closeSync.apply(fs, arguments);
           resetQueue();
         }
-        Object.defineProperty(closeSync4, previousSymbol, {
+        Object.defineProperty(closeSync5, previousSymbol, {
           value: fs$closeSync
         });
-        return closeSync4;
+        return closeSync5;
       })(fs.closeSync);
       if (/\bgfs4\b/i.test(process.env.NODE_DEBUG || "")) {
         process.on("exit", function() {
@@ -2024,6 +2024,7 @@ function defaultPolicy() {
       "ref_id",
       "ref_scope",
       "ref_source",
+      "ref_title",
       "refs"
     ]),
     "tool_call.failed": Object.freeze([
@@ -2823,6 +2824,44 @@ function isReplayMarker(value) {
 }
 var WORK_REF_FIELDS = ["system", "kind", "id", "scope", "source"];
 var MAX_REFS_PER_EVENT = 10;
+var CLAUDE_ARTIFACT_REF = {
+  system: "claude",
+  kind: "artifact",
+  scope: "claude.ai",
+  source: "tool_output"
+};
+var ARTIFACT_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function isArtifactUUID(value) {
+  return typeof value === "string" && ARTIFACT_UUID.test(value);
+}
+function workRefTitle(ref, value) {
+  if (typeof value !== "string" || ref.system !== CLAUDE_ARTIFACT_REF.system || ref.kind !== CLAUDE_ARTIFACT_REF.kind || ref.scope !== CLAUDE_ARTIFACT_REF.scope || ref.source !== CLAUDE_ARTIFACT_REF.source || !isArtifactUUID(ref.id) || ref.id !== ref.id.toLowerCase())
+    return void 0;
+  let title = "";
+  let previousSpace = true;
+  let size = 0;
+  for (const scalar of value) {
+    const code = scalar.codePointAt(0);
+    const space = code <= 31 || code >= 127 && code <= 159 || new RegExp("\\p{White_Space}", "u").test(scalar);
+    if (space && previousSpace)
+      continue;
+    title += space ? " " : code >= 55296 && code <= 57343 ? "\uFFFD" : scalar;
+    previousSpace = space;
+    size += 1;
+    if (size === 200)
+      break;
+  }
+  return title.replace(/ $/u, "") || void 0;
+}
+function flatWorkRefTitle(attrs) {
+  return workRefTitle({
+    system: attrs.ref_system,
+    kind: attrs.ref_kind,
+    id: attrs.ref_id,
+    scope: attrs.ref_scope,
+    source: attrs.ref_source
+  }, attrs.ref_title);
+}
 function workRefField(item, field) {
   if (typeof item !== "object" || item === null)
     return void 0;
@@ -2840,6 +2879,9 @@ function validateWorkRefList(value) {
         return void 0;
       ref[field] = fieldValue;
     }
+    const title = workRefTitle(ref, workRefField(item, "title"));
+    if (title !== void 0)
+      ref.title = title;
     refs.push(ref);
   }
   return refs;
@@ -2946,6 +2988,9 @@ function toolCallComplete(a) {
   if (refKeys.every((key) => typeof a[key] === "string" && a[key] !== "")) {
     for (const key of refKeys)
       out[key] = a[key];
+    const title = flatWorkRefTitle(a);
+    if (title !== void 0)
+      out.ref_title = title;
   } else {
     const refs = filteredRefs(a.refs);
     if (refs)
@@ -3849,6 +3894,8 @@ async function postBatch(input) {
   const base = input.endpoint.endsWith("/") ? input.endpoint : `${input.endpoint}/`;
   const url = new URL("v1/logs", base);
   const fn = url.protocol === "https:" ? httpsRequest : httpRequest;
+  if (input.beforePost !== void 0 && !await input.beforePost())
+    return { kind: "blocked", status: 0 };
   return await new Promise((resolve) => {
     let settled = false;
     const settle = (r) => {
@@ -3950,118 +3997,73 @@ function parseRetryAfter(h) {
   return null;
 }
 
-// dist/shared/session-metadata/schedule.mjs
-init_runner_env();
-import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
-import { mkdir as mkdir6, readFile as readFile7, rename as rename7, stat as stat3, unlink as unlink4, writeFile as writeFile4 } from "node:fs/promises";
-import { dirname as dirname4, join as join14 } from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+// dist/shared/feature-policy/features.mjs
+var FEATURES = {
+  // Claude recaps and Codex thread names.
+  "session-summaries": ["fancytab-session-naming"],
+  // The parent session ID on session.start.
+  "session-links": ["fancytab-session-link"],
+  // Ticket and PR references, with the legacy key as a fallback.
+  "work-item-attribution": ["work-item-attribution", "fancytab-github-pr-ref"],
+  // The headless attribution agent and its session names.
+  "attribution-agent": ["attribution-agent"]
+};
+var featureKeys = Object.keys(FEATURES);
 
-// dist/shared/lease.mjs
-import { closeSync, ftruncateSync, openSync, readFileSync as readFileSync5, rmSync, statSync, futimesSync, writeSync } from "node:fs";
-var DEFAULT_MAX_LEASE_AGE_MS = 6e4;
-function acquireLease(path, maxAgeMs = DEFAULT_MAX_LEASE_AGE_MS) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(path, "wx", 384);
-      try {
-        writeSync(fd, String(process.pid));
-      } finally {
-        closeSync(fd);
-      }
-      return { kind: "acquired" };
-    } catch (err) {
-      if (err.code !== "EEXIST") {
-        return { kind: "held", pid: -1, reason: "uncreatable" };
-      }
-      const state2 = leaseState(path, Date.now(), maxAgeMs);
-      if (state2.kind === "held")
-        return state2;
-      try {
-        rmSync(path, { force: true });
-      } catch {
-      }
-    }
-  }
-  const state = leaseState(path, Date.now(), maxAgeMs);
-  return state.kind === "held" ? state : { kind: "held", pid: -1 };
+// dist/shared/feature-policy/layers/mdm.mjs
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+function policyValue(policy, feature) {
+  return policy.features?.[feature] ?? policy.features?.["*"];
 }
-function recordLeaseHolder(path, pid) {
+var INVALID_POLICY = Object.freeze({ invalid: true });
+function policyPath() {
+  return process.platform === "win32" ? "C:\\ProgramData\\fancysauce\\policy.json" : "/etc/fancysauce/policy.json";
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function parsePolicy(raw) {
   try {
-    const fd = openSync(path, "r+");
+    const doc = JSON.parse(raw);
+    if (!isRecord(doc) || doc.schema_version !== 1 || !isRecord(doc.features))
+      return INVALID_POLICY;
+    const features = {};
+    for (const key of [...featureKeys, "*"]) {
+      if (!Object.hasOwn(doc.features, key))
+        continue;
+      const value = doc.features[key];
+      if (value !== "allow" && value !== "deny")
+        return INVALID_POLICY;
+      features[key] = value;
+    }
+    return { features };
+  } catch {
+    return INVALID_POLICY;
+  }
+}
+function readPolicy(path = policyPath()) {
+  try {
+    const fd = openSync(path, "r");
     try {
-      ftruncateSync(fd, 0);
-      writeSync(fd, String(pid));
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size === 0)
+        return INVALID_POLICY;
+      const raw = Buffer.allocUnsafe(info.size + 1);
+      const bytesRead = readSync(fd, raw, 0, raw.length, 0);
+      if (bytesRead !== info.size)
+        return INVALID_POLICY;
+      return parsePolicy(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw.subarray(0, bytesRead)));
     } finally {
       closeSync(fd);
     }
-  } catch {
+  } catch (error) {
+    return error.code === "ENOENT" ? {} : INVALID_POLICY;
   }
-}
-function releaseLease(path) {
-  try {
-    rmSync(path, { force: true });
-  } catch {
-  }
-}
-function leaseState(path, now, maxAgeMs) {
-  let mtimeMs;
-  try {
-    mtimeMs = statSync(path).mtimeMs;
-  } catch {
-    return { kind: "stale" };
-  }
-  if (now - mtimeMs > maxAgeMs)
-    return { kind: "stale" };
-  let pid;
-  try {
-    pid = Number(readFileSync5(path, "utf8").trim());
-  } catch {
-    return { kind: "held", pid: -1, reason: "unreadable" };
-  }
-  if (!Number.isFinite(pid) || pid <= 0)
-    return { kind: "held", pid: -1, reason: "unreadable" };
-  try {
-    process.kill(pid, 0);
-    return { kind: "held", pid, reason: "claimed" };
-  } catch {
-    return { kind: "stale" };
-  }
-}
-
-// dist/shared/spawn.mjs
-import { spawn } from "node:child_process";
-import { join as join12 } from "node:path";
-function pluginBinPath(pluginRoot, relPath) {
-  return join12(pluginRoot, relPath);
-}
-function spawnDetached(binPath, args, env, options = {}) {
-  return new Promise((resolve, reject) => {
-    const lowPriority = options.lowPriority === true && (process.platform === "linux" || process.platform === "darwin");
-    const command = lowPriority ? "/usr/bin/nice" : process.execPath;
-    const childArgs = lowPriority ? ["-n", "10", process.execPath, binPath, ...args] : [binPath, ...args];
-    const child = spawn(command, childArgs, {
-      detached: true,
-      stdio: "ignore",
-      env
-    });
-    child.once("error", (error) => {
-      if (lowPriority)
-        void spawnDetached(binPath, args, env).then(resolve, reject);
-      else
-        reject(error);
-    });
-    child.once("spawn", () => {
-      const pid = child.pid ?? 0;
-      child.unref();
-      resolve({ pid });
-    });
-  });
 }
 
 // dist/shared/whoami/credential.mjs
 init_credential_paths();
-import { readFileSync as readFileSync6, statSync as statSync2 } from "node:fs";
+import { readFileSync as readFileSync5, statSync } from "node:fs";
 import { posix as posix2, win32 as win323 } from "node:path";
 var FINGERPRINT_HEX_CHARS = 12;
 function whoamiCredentialPaths(env = process.env) {
@@ -4107,7 +4109,7 @@ function withFingerprint(tier, token, apiEndpoint, ingestEndpoint) {
 function readOneSync(path) {
   let raw;
   try {
-    raw = readFileSync6(path, "utf8");
+    raw = readFileSync5(path, "utf8");
   } catch (err) {
     if (err.code === "ENOENT")
       return { kind: "absent" };
@@ -4115,7 +4117,7 @@ function readOneSync(path) {
   }
   if (process.platform !== "win32") {
     try {
-      if (permissiveModeReason(statSync2(path).mode) !== null)
+      if (permissiveModeReason(statSync(path).mode) !== null)
         return { kind: "malformed" };
     } catch {
       return { kind: "malformed" };
@@ -4139,7 +4141,7 @@ function readOneSync(path) {
 }
 
 // dist/shared/whoami/cache.mjs
-import { closeSync as closeSync2, mkdirSync, openSync as openSync2, readFileSync as readFileSync7, readdirSync, renameSync, rmSync as rmSync2, statSync as statSync3, writeSync as writeSync2 } from "node:fs";
+import { closeSync as closeSync2, mkdirSync, openSync as openSync2, readFileSync as readFileSync6, readdirSync, renameSync, rmSync, statSync as statSync2, writeSync } from "node:fs";
 import { createHash as createHash3, randomBytes as randomBytes4 } from "node:crypto";
 var WHOAMI_SCHEMA_VERSION = 1;
 var SUCCESS_TTL_MS = 6 * 60 * 60 * 1e3;
@@ -4176,7 +4178,7 @@ function readWhoamiCache(fingerprint2, now, opts = {}) {
 function readWhoamiCacheAnyAge(fingerprint2, opts = {}) {
   let entry;
   try {
-    const parsed = JSON.parse(readFileSync7(whoamiCachePath(fingerprint2, opts), "utf8"));
+    const parsed = JSON.parse(readFileSync6(whoamiCachePath(fingerprint2, opts), "utf8"));
     const validated = validateEntry(parsed);
     if (validated === null)
       return null;
@@ -4185,7 +4187,7 @@ function readWhoamiCacheAnyAge(fingerprint2, opts = {}) {
     if (error.code !== "ENOENT")
       return null;
     try {
-      const parsed = JSON.parse(readFileSync7(legacyWhoamiCachePath(fingerprint2, opts), "utf8"));
+      const parsed = JSON.parse(readFileSync6(legacyWhoamiCachePath(fingerprint2, opts), "utf8"));
       if (typeof parsed === "object" && parsed !== null && Object.prototype.hasOwnProperty.call(parsed, "error"))
         return null;
       const legacy = validateEntry(parsed);
@@ -4330,12 +4332,7 @@ function parseKey(v) {
   };
 }
 
-// dist/shared/whoami/flags.mjs
-var PLUGIN_FLAG_WORK_ITEM_ATTRIBUTION = "work-item-attribution";
-var PLUGIN_FLAG_GITHUB_PR_REF = "fancytab-github-pr-ref";
-var PLUGIN_FLAG_SESSION_NAMING = "fancytab-session-naming";
-var PLUGIN_FLAG_SESSION_LINK = "fancytab-session-link";
-var PLUGIN_FLAG_ATTRIBUTION_AGENT = "attribution-agent";
+// dist/shared/feature-policy/layers/server.mjs
 var PLUGIN_FLAGS_MAX_AGE_MS = 24 * 60 * 60 * 1e3;
 var NO_PLUGIN_FLAGS = Object.freeze({});
 function readPluginFlags(opts = {}) {
@@ -4353,16 +4350,18 @@ function readPluginFlags(opts = {}) {
   const entry = readWhoamiCacheAnyAge(resolved.fingerprint, cacheOpts);
   if (!matchesGrantBinding(entry, opts))
     return NO_PLUGIN_FLAGS;
+  return freshFlags(entry, opts.now ?? Date.now());
+}
+function freshFlags(entry, now) {
   const fetchedAt = entry?.plugin_flags_fetched_at;
   if (entry?.plugin_flags === void 0 || fetchedAt === void 0)
     return NO_PLUGIN_FLAGS;
-  const now = opts.now ?? Date.now();
   if (!Number.isFinite(fetchedAt) || fetchedAt > now || now - fetchedAt > PLUGIN_FLAGS_MAX_AGE_MS) {
     return NO_PLUGIN_FLAGS;
   }
   return entry.plugin_flags;
 }
-function metadataGrantSkipReason(opts = {}) {
+function metadataGrantFlags(opts) {
   const resolved = resolveCredentialSync({
     ...opts.paths !== void 0 ? { paths: opts.paths } : {},
     ...opts.env !== void 0 ? { env: opts.env } : {}
@@ -4386,11 +4385,7 @@ function metadataGrantSkipReason(opts = {}) {
     return "grant_unbound";
   if (entry.result !== void 0 && entry.grant_binding.tenant_assertion !== entry.result.tenant_id || opts.expectedTenantId !== void 0 && entry.grant_binding.tenant_assertion !== opts.expectedTenantId)
     return "tenant_mismatch";
-  const fetchedAt = entry.plugin_flags_fetched_at;
-  const now = opts.now ?? Date.now();
-  if (entry.plugin_flags === void 0 || fetchedAt === void 0 || !Number.isFinite(fetchedAt) || fetchedAt > now || now - fetchedAt > PLUGIN_FLAGS_MAX_AGE_MS || entry.plugin_flags[PLUGIN_FLAG_SESSION_NAMING] !== true)
-    return "flag_off";
-  return null;
+  return freshFlags(entry, opts.now ?? Date.now());
 }
 function matchesGrantBinding(entry, opts) {
   const bound = opts.apiEndpoint !== void 0 || opts.ingestEndpoint !== void 0 || opts.expectedTenantId !== void 0;
@@ -4408,14 +4403,182 @@ function matchesGrantBinding(entry, opts) {
     return false;
   return true;
 }
-function pluginFlagOn(flags, key) {
-  return flags[key] === true;
+
+// dist/shared/feature-policy/resolve.mjs
+function policyLayers(policy) {
+  return [{ name: "mdm-policy", valueFor: (feature) => policyValue(policy, feature) }];
 }
-function workItemAttributionOn(flags) {
-  if (Object.prototype.hasOwnProperty.call(flags, PLUGIN_FLAG_WORK_ITEM_ATTRIBUTION)) {
-    return flags[PLUGIN_FLAG_WORK_ITEM_ATTRIBUTION] === true;
+function resolveFeature(feature, flags, policy) {
+  if (policy.invalid)
+    return { feature, on: false, decidedBy: "invalid-policy" };
+  const key = FEATURES[feature].find((key2) => Object.hasOwn(flags, key2));
+  const serverOn = key !== void 0 && flags[key] === true;
+  for (const layer of policyLayers(policy)) {
+    const value = layer.valueFor(feature);
+    if (value === "deny")
+      return { feature, on: false, decidedBy: layer.name };
+    if (value === "allow" && serverOn)
+      return { feature, on: true, decidedBy: layer.name };
+    if (value === "allow")
+      break;
   }
-  return flags[PLUGIN_FLAG_GITHUB_PR_REF] === true;
+  return { feature, on: serverOn, decidedBy: "server-flag" };
+}
+function featureDecisions(flags, policy) {
+  return Object.fromEntries(featureKeys.map((feature) => [feature, resolveFeature(feature, flags, policy)]));
+}
+function readFeatures(opts, policy) {
+  return featureDecisions(readPluginFlags(opts), policy);
+}
+function policyDenied(resolution) {
+  return !resolution.on && (resolution.decidedBy === "mdm-policy" || resolution.decidedBy === "invalid-policy");
+}
+function metadataGrantResolution(opts, policy) {
+  const flags = metadataGrantFlags(opts);
+  if (typeof flags === "string")
+    return flags;
+  return resolveFeature("session-summaries", flags, policy);
+}
+function metadataGrantResolutionSkipReason(summaries) {
+  if (typeof summaries === "string")
+    return summaries;
+  return summaries.on ? null : policyDenied(summaries) ? "policy_denied" : "flag_off";
+}
+function metadataFeature(event) {
+  if (event.event_type === "session.recap")
+    return "session-summaries";
+  if (event.event_type === "session.attribution" && event.source === "attribution.runner" && event.attributes.source === "agent-matched")
+    return "attribution-agent";
+  if (event.event_type !== "session.name")
+    return void 0;
+  if (event.source === "attribution.runner" && event.attributes.name_origin === "attribution_agent" && !Object.hasOwn(event.attributes, "naming_schema_version"))
+    return "attribution-agent";
+  return "session-summaries";
+}
+function isPolicyMetadata(event) {
+  return metadataFeature(event) !== void 0;
+}
+function hasSessionSummaries(events) {
+  return events.some((event) => metadataFeature(event) === "session-summaries");
+}
+function allowsMetadata(event, { summaries, policy }) {
+  const feature = metadataFeature(event);
+  if (feature === void 0)
+    return true;
+  if (policyDenied(resolveFeature(feature, {}, policy)))
+    return false;
+  if (feature === "attribution-agent")
+    return true;
+  return summaries.feature === feature && summaries.on;
+}
+
+// dist/shared/session-metadata/schedule.mjs
+init_runner_env();
+import { createHash as createHash4, randomUUID as randomUUID2 } from "node:crypto";
+import { mkdir as mkdir6, readFile as readFile7, rename as rename7, stat as stat3, unlink as unlink4, writeFile as writeFile4 } from "node:fs/promises";
+import { dirname as dirname4, join as join14 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+
+// dist/shared/lease.mjs
+import { closeSync as closeSync3, ftruncateSync, openSync as openSync3, readFileSync as readFileSync7, rmSync as rmSync2, statSync as statSync3, futimesSync, writeSync as writeSync2 } from "node:fs";
+var DEFAULT_MAX_LEASE_AGE_MS = 6e4;
+function acquireLease(path, maxAgeMs = DEFAULT_MAX_LEASE_AGE_MS) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync3(path, "wx", 384);
+      try {
+        writeSync2(fd, String(process.pid));
+      } finally {
+        closeSync3(fd);
+      }
+      return { kind: "acquired" };
+    } catch (err) {
+      if (err.code !== "EEXIST") {
+        return { kind: "held", pid: -1, reason: "uncreatable" };
+      }
+      const state2 = leaseState(path, Date.now(), maxAgeMs);
+      if (state2.kind === "held")
+        return state2;
+      try {
+        rmSync2(path, { force: true });
+      } catch {
+      }
+    }
+  }
+  const state = leaseState(path, Date.now(), maxAgeMs);
+  return state.kind === "held" ? state : { kind: "held", pid: -1 };
+}
+function recordLeaseHolder(path, pid) {
+  try {
+    const fd = openSync3(path, "r+");
+    try {
+      ftruncateSync(fd, 0);
+      writeSync2(fd, String(pid));
+    } finally {
+      closeSync3(fd);
+    }
+  } catch {
+  }
+}
+function releaseLease(path) {
+  try {
+    rmSync2(path, { force: true });
+  } catch {
+  }
+}
+function leaseState(path, now, maxAgeMs) {
+  let mtimeMs;
+  try {
+    mtimeMs = statSync3(path).mtimeMs;
+  } catch {
+    return { kind: "stale" };
+  }
+  if (now - mtimeMs > maxAgeMs)
+    return { kind: "stale" };
+  let pid;
+  try {
+    pid = Number(readFileSync7(path, "utf8").trim());
+  } catch {
+    return { kind: "held", pid: -1, reason: "unreadable" };
+  }
+  if (!Number.isFinite(pid) || pid <= 0)
+    return { kind: "held", pid: -1, reason: "unreadable" };
+  try {
+    process.kill(pid, 0);
+    return { kind: "held", pid, reason: "claimed" };
+  } catch {
+    return { kind: "stale" };
+  }
+}
+
+// dist/shared/spawn.mjs
+import { spawn } from "node:child_process";
+import { join as join12 } from "node:path";
+function pluginBinPath(pluginRoot, relPath) {
+  return join12(pluginRoot, relPath);
+}
+function spawnDetached(binPath, args, env, options = {}) {
+  return new Promise((resolve, reject) => {
+    const lowPriority = options.lowPriority === true && (process.platform === "linux" || process.platform === "darwin");
+    const command = lowPriority ? "/usr/bin/nice" : process.execPath;
+    const childArgs = lowPriority ? ["-n", "10", process.execPath, binPath, ...args] : [binPath, ...args];
+    const child = spawn(command, childArgs, {
+      detached: true,
+      stdio: "ignore",
+      env
+    });
+    child.once("error", (error) => {
+      if (lowPriority)
+        void spawnDetached(binPath, args, env).then(resolve, reject);
+      else
+        reject(error);
+    });
+    child.once("spawn", () => {
+      const pid = child.pid ?? 0;
+      child.unref();
+      resolve({ pid });
+    });
+  });
 }
 
 // dist/shared/session-metadata/state.mjs
@@ -5160,7 +5323,7 @@ async function registerMetadataSession(input, observedAt) {
   await appendPendingSessionRegistration(bindingDir, marker);
   await withSessionWorkerLock(bindingDir, () => Promise.resolve(), SESSION_REGISTRATION_LOCK_RETRIES);
 }
-async function recordMetadataGrantTransition(input, observedAt, enabled = false) {
+async function recordMetadataGrantTransition(input, observedAt, enabled = false, onTransition) {
   const bindingDir = join14(input.dataDir, "session-metadata", input.agent, input.sessionId);
   const state = new SessionMetadataStateStore(bindingDir);
   const existing = await state.read();
@@ -5175,9 +5338,10 @@ async function recordMetadataGrantTransition(input, observedAt, enabled = false)
     return;
   await appendPendingGrantTransition(bindingDir, { at: observedAt, enabled });
   await withSessionWorkerLock(bindingDir, () => Promise.resolve(), GRANT_TRANSITION_LOCK_RETRIES);
+  await onTransition?.();
 }
 async function scheduleMetadataWork(input) {
-  if (input.flags[PLUGIN_FLAG_SESSION_NAMING] !== true)
+  if (!input.enabled)
     return { kind: "disabled" };
   if (input.grantObservedAt !== void 0) {
     await registerMetadataSession(input, input.grantObservedAt);
@@ -5231,6 +5395,8 @@ async function scheduleMetadataWork(input) {
     args.push("--grant-observed-at", input.grantObservedAt);
   if (input.settle === true)
     args.push("--settle");
+  if (input.testPolicyPath !== void 0)
+    args.push("--e2e-policy-path", input.testPolicyPath);
   const spawner = input.spawner ?? ((binPath, childArgs) => spawnDetached(binPath, childArgs, buildRunnerEnv(process.env), { lowPriority: true }));
   try {
     const { pid } = await spawner(sessionMetadataBinPath(dirname4(fileURLToPath2(import.meta.url))), args);
@@ -5335,6 +5501,7 @@ var ATTR_TYPE = {
   ref_id: "string",
   ref_scope: "string",
   ref_source: "string",
+  ref_title: "string",
   refs: "ref_list",
   // subagent.{start,complete}
   agent_id: "string",
@@ -5456,8 +5623,13 @@ var RESOURCE_ATTRIBUTE_KEYS = [
   "fancysauce.user.identity_source",
   "fancysauce.secure_envelope"
 ];
-function encodeOtlp(events, resource, observedTimeUnixNano) {
+function encodeOtlp(events, resource, decision, observedTimeUnixNano) {
+  for (const event of events) {
+    if (!allowsMetadata(event, decision))
+      throw new Error(`feature policy refused ${event.event_type}`);
+  }
   const observed = observedTimeUnixNano ?? BigInt(Date.now()) * 1000000n;
+  const records = events.map((event) => encodeLogRecord(event, observed));
   return {
     resourceLogs: [
       {
@@ -5465,12 +5637,15 @@ function encodeOtlp(events, resource, observedTimeUnixNano) {
         scopeLogs: [
           {
             scope: { name: "fancysauce.plugin", version: resource["service.version"] },
-            logRecords: events.map((e) => encodeLogRecord(e, observed))
+            logRecords: records
           }
         ]
       }
     ]
   };
+}
+function encodeQueueOtlp(events, resource, decision) {
+  return encodeOtlp(events.filter((event) => allowsMetadata(event, decision)), resource, decision);
 }
 function encodeResourceAttributes(r) {
   const out = [];
@@ -5495,7 +5670,14 @@ function encodeLogRecord(event, observedTimeUnixNano) {
   }
   attrs.push({ key: "fancysauce.sequence", value: encodeAnyValue("fancysauce.sequence", event.sequence) });
   for (const [key, val] of Object.entries(event.attributes)) {
+    if (key === "ref_title")
+      continue;
     attrs.push({ key, value: encodeAnyValue(key, val) });
+  }
+  if (event.event_type === "tool_call.complete") {
+    const title = flatWorkRefTitle(event.attributes);
+    if (title !== void 0)
+      attrs.push({ key: "ref_title", value: encodeAnyValue("ref_title", title) });
   }
   const record = {
     timeUnixNano: event.timestamp_ns.toString(),
@@ -5584,6 +5766,8 @@ function encodeAnyValue(key, v) {
           const value = ref[field];
           return { key: field, value: { stringValue: value } };
         });
+        if (ref.title !== void 0)
+          fields.push({ key: "title", value: { stringValue: ref.title } });
         return { kvlistValue: { values: fields } };
       });
       return { arrayValue: { values } };
@@ -5602,6 +5786,16 @@ var DEFAULT_MAX_EVENTS = 100;
 var DEFAULT_MAX_BYTES = 1e6;
 var MIN_POST_TIMEOUT_MS = 100;
 var COMPACT_THRESHOLD_BYTES = 1e6;
+function queueMetadataDecision(events, input) {
+  const hasSummaries = hasSessionSummaries(events);
+  const policy = events.some(isPolicyMetadata) ? readPolicy(input.testPolicyPath) : {};
+  const grant = hasSummaries ? metadataGrantResolution({
+    ingestEndpoint: input.endpoint,
+    credentialFingerprint: fingerprintOf(input.credential)
+  }, policy) : void 0;
+  const summaries = typeof grant === "object" ? grant : resolveFeature("session-summaries", {}, policy);
+  return { summaries, policy };
+}
 async function tryFlush(input) {
   const start = Date.now();
   const deadline = start + input.budgetMs;
@@ -5649,8 +5843,11 @@ async function tryFlush(input) {
       return { skipped: true, reason: "budget exhausted before post" };
     }
     let envelope;
+    let encodedMetadata = [];
     try {
-      envelope = encodeOtlp(events, input.resource);
+      const decision = queueMetadataDecision(events, input);
+      encodedMetadata = events.filter((event) => isPolicyMetadata(event) && allowsMetadata(event, decision));
+      envelope = encodeQueueOtlp(events, input.resource, decision);
     } catch (err) {
       await appendFile(join15(input.dataDir, "collect-error.log"), `${(/* @__PURE__ */ new Date()).toISOString()} fancysauce: encoder rejected batch of ${events.length} events (cursor ${startOffset}\u2192${endOffset}); dropping: ${err.message}
 `).catch(() => {
@@ -5658,6 +5855,12 @@ async function tryFlush(input) {
       await cursor.advance(endOffset);
       await maybeCompact(input.dataDir, cursor, queuePath);
       return { skipped: false, outcome: "drop", eventsFlushed: events.length, bytesAdvanced: endOffset - startOffset };
+    }
+    const encodedCount = envelope.resourceLogs[0].scopeLogs[0].logRecords.length;
+    if (encodedCount === 0) {
+      await cursor.advance(endOffset);
+      await maybeCompact(input.dataDir, cursor, queuePath);
+      return { skipped: false, outcome: "drop", eventsFlushed: 0, bytesAdvanced: endOffset - startOffset };
     }
     const bodyBytes = Buffer.from(JSON.stringify(envelope), "utf8");
     const remainingMs = deadline - Date.now();
@@ -5669,8 +5872,15 @@ async function tryFlush(input) {
       credential: input.credential,
       bodyBytes,
       gzip: bodyBytes.length > 8192,
-      timeoutMs: Math.min(1e3, remainingMs)
+      timeoutMs: Math.min(1e3, remainingMs),
+      ...encodedMetadata.length === 0 ? {} : { beforePost: () => {
+        input.testBeforePost?.();
+        const decision = queueMetadataDecision(encodedMetadata, input);
+        return encodedMetadata.every((event) => allowsMetadata(event, decision));
+      } }
     });
+    if (result.kind === "blocked")
+      return { skipped: true, reason: "metadata policy changed before post" };
     await health.recordFlush(result.kind);
     switch (result.kind) {
       case "ok":
@@ -5680,7 +5890,7 @@ async function tryFlush(input) {
         if (result.rebind)
           await logRebind(input.dataDir, result.rebind);
         await maybeCompact(input.dataDir, cursor, queuePath);
-        return { skipped: false, outcome: "ok", eventsFlushed: events.length, bytesAdvanced: endOffset - startOffset };
+        return { skipped: false, outcome: "ok", eventsFlushed: encodedCount, bytesAdvanced: endOffset - startOffset };
       case "drop":
         await cursor.advance(endOffset);
         await maybeCompact(input.dataDir, cursor, queuePath);
@@ -6257,7 +6467,7 @@ import { appendFile as appendFile3, mkdir as mkdir9, readFile as readFile11, ren
 import { join as join20, dirname as dirname8 } from "node:path";
 
 // dist/shared/is-record.mjs
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -6284,24 +6494,24 @@ function optionalString(value) {
   return value === void 0 || typeof value === "string";
 }
 function isMatchList(value) {
-  return value === void 0 || Array.isArray(value) && value.every((item) => isRecord(item) && typeof item.valueId === "string" && isCount(item.confidence));
+  return value === void 0 || Array.isArray(value) && value.every((item) => isRecord2(item) && typeof item.valueId === "string" && isCount(item.confidence));
 }
 function isLastRun(value) {
-  return isRecord(value) && isCount(value.index) && typeof value.status === "string" && LAST_RUN_STATUSES.includes(value.status) && typeof value.finished_at === "string" && optionalString(value.reason) && optionalString(value.title) && optionalString(value.model) && (value.model_fallback === void 0 || typeof value.model_fallback === "boolean") && optionalString(value.worker_session_id) && isMatchList(value.matches);
+  return isRecord2(value) && isCount(value.index) && typeof value.status === "string" && LAST_RUN_STATUSES.includes(value.status) && typeof value.finished_at === "string" && optionalString(value.reason) && optionalString(value.title) && optionalString(value.model) && (value.model_fallback === void 0 || typeof value.model_fallback === "boolean") && optionalString(value.worker_session_id) && isMatchList(value.matches);
 }
 function parseAttributionState(raw) {
-  if (!isRecord(raw) || raw.schema_version !== 1 || typeof raw.agent !== "string")
+  if (!isRecord2(raw) || raw.schema_version !== 1 || typeof raw.agent !== "string")
     return null;
   if (!isCount(raw.tokens_io) || !isCount(raw.fires) || !isCount(raw.next_fire_tokens))
     return null;
-  if (!isRecord(raw.recent_keys) || !Object.values(raw.recent_keys).every(isCount))
+  if (!isRecord2(raw.recent_keys) || !Object.values(raw.recent_keys).every(isCount))
     return null;
   const { last_fire: lastFire, last_run: lastRun, pending_fire: pending } = raw;
-  if (lastFire !== null && !(isRecord(lastFire) && isCount(lastFire.index) && isCount(lastFire.tokens) && typeof lastFire.at === "string"))
+  if (lastFire !== null && !(isRecord2(lastFire) && isCount(lastFire.index) && isCount(lastFire.tokens) && typeof lastFire.at === "string"))
     return null;
   if (lastRun !== null && !isLastRun(lastRun))
     return null;
-  if (pending !== null && !(isRecord(pending) && isCount(pending.index) && isCount(pending.tokens) && typeof pending.since === "string"))
+  if (pending !== null && !(isRecord2(pending) && isCount(pending.index) && isCount(pending.tokens) && typeof pending.since === "string"))
     return null;
   return raw;
 }
@@ -6398,7 +6608,7 @@ async function takeDailyFire(dataDir2, today, leaseAcquired) {
   }
 }
 async function stepAttribution(opts) {
-  if (opts.flags[PLUGIN_FLAG_ATTRIBUTION_AGENT] !== true)
+  if (!opts.enabled)
     return;
   const profile = profileForAgent(opts.agent);
   if (profile === void 0)
@@ -6475,6 +6685,8 @@ async function stepAttribution(opts) {
       "--tokens",
       String(plan.tokens)
     ];
+    if (opts.testPolicyPath !== void 0)
+      args.push("--e2e-policy-path", opts.testPolicyPath);
     const bin = resolveDistBinPath(dirname9(fileURLToPath4(import.meta.url)), "attribution-runner.mjs");
     const env = buildAttributionRunnerEnv(opts.env ?? process.env, profile.agent);
     const spawner = opts.spawner ?? spawnDetached;
@@ -6484,7 +6696,7 @@ async function stepAttribution(opts) {
 }
 
 // dist/shared/schema-version.mjs
-var SCHEMA_VERSION = "1.2.1";
+var SCHEMA_VERSION = "1.2.2";
 
 // dist/shared/session-link.mjs
 import { randomBytes as randomBytes6 } from "node:crypto";
@@ -6637,6 +6849,7 @@ var DAY = 24 * 60 * 60 * 1e3;
 var WEEK = 7 * DAY;
 var CAP = 100 * 1024 * 1024;
 async function recordMetadataSkip(opts) {
+  const wireReason = opts.reason === "policy_denied" ? "flag_off" : opts.reason;
   const now = opts.now ?? Date.now();
   const at = new Date(now).toISOString();
   const root = join23(opts.dataDir, "session-metadata", ".skipped");
@@ -6652,13 +6865,13 @@ async function recordMetadataSkip(opts) {
       old = JSON.parse(await readFile13(path, "utf8"));
     } catch {
     }
-    const sentAt = old?.event_sent_at?.[opts.reason];
+    const sentAt = old?.event_sent_at?.[wireReason];
     const sentMs = sentAt === void 0 ? Number.NaN : Date.parse(sentAt);
     const send = !Number.isFinite(sentMs) || now - sentMs >= DAY;
     const next = {
       last_reason: opts.reason,
       last_at: at,
-      event_sent_at: { ...old?.event_sent_at ?? {}, ...send ? { [opts.reason]: at } : {} }
+      event_sent_at: { ...old?.event_sent_at ?? {}, ...send ? { [wireReason]: at } : {} }
     };
     await writeFile10(path, JSON.stringify(next), { encoding: "utf8", mode: 384 });
     await new HealthState(opts.dataDir).recordMetadataSkip(opts.reason);
@@ -6671,7 +6884,7 @@ async function recordMetadataSkip(opts) {
         replay: "none",
         sequence: 0,
         timestamp_ns: BigInt(now) * 1000000n,
-        attributes: { skip_reason: opts.reason }
+        attributes: { skip_reason: wireReason }
       };
       const line = JSON.stringify({ ...event, timestamp_ns: event.timestamp_ns.toString() });
       await new Queue(join23(opts.dataDir, "outbound"), CAP).append([line]);
@@ -6679,6 +6892,8 @@ async function recordMetadataSkip(opts) {
   } finally {
     await release();
   }
+  if (opts.reason === "policy_denied")
+    return;
   for (const agent of await readdir3(root, { withFileTypes: true }).catch(() => [])) {
     if (!agent.isDirectory())
       continue;
@@ -6782,8 +6997,9 @@ async function runCollect(adapter, opts) {
     const hookPayload = opts.hookPayload;
     const root = opts.dataDir ?? dataDir();
     await mkdir15(root, { recursive: true, mode: 448 });
-    const pluginFlags = readPluginFlags();
-    const processSnapshot = hookPayload.hook_event_name === "SessionStart" && pluginFlagOn(pluginFlags, PLUGIN_FLAG_SESSION_LINK) ? readProcessSnapshot() : null;
+    const policy = readPolicy(opts.testPolicyPath);
+    const features = readFeatures({}, policy);
+    const processSnapshot = hookPayload.hook_event_name === "SessionStart" && features["session-links"].on ? readProcessSnapshot() : null;
     const identityOpts = { identity_hint: config.identity_hint ?? null, agent: adapter.agent };
     const identity = await new IdentityResolver(root).resolve(hookPayload.cwd ?? process.cwd(), identityOpts);
     const resource = toResourceAttributes(identity, {
@@ -6798,10 +7014,13 @@ async function runCollect(adapter, opts) {
       ingestEndpoint: config.endpoint
     });
     const expectedTenantId = cachedGrant?.result?.tenant_id ?? cachedGrant?.grant_binding?.tenant_assertion;
-    const boundFlags = readPluginFlags({ apiEndpoint, ingestEndpoint: config.endpoint, ...expectedTenantId ? { expectedTenantId } : {} });
-    const skipReason = metadataGrantSkipReason({ apiEndpoint, ingestEndpoint: config.endpoint, ...expectedTenantId ? { expectedTenantId } : {} });
+    const grantOptions = { apiEndpoint, ingestEndpoint: config.endpoint, ...expectedTenantId ? { expectedTenantId } : {} };
+    const boundFeatures = readFeatures(grantOptions, policy);
+    const summaries = metadataGrantResolution(grantOptions, policy);
+    const skipReason = metadataGrantResolutionSkipReason(summaries);
+    const metadataEnabled = boundFeatures["session-summaries"].on;
     const metadataSchedule = {
-      flags: boundFlags,
+      enabled: metadataEnabled,
       dataDir: root,
       installId: resource["fancysauce.install_id"],
       agent: adapter.agent,
@@ -6815,17 +7034,18 @@ async function runCollect(adapter, opts) {
       endpoint: config.endpoint,
       ended: hookPayload.hook_event_name === "SessionEnd",
       hookEventName: hookPayload.hook_event_name,
+      testPolicyPath: opts.testPolicyPath,
       ...opts.sessionMetadataSpawner !== void 0 ? { spawner: opts.sessionMetadataSpawner } : {}
     };
     const metadataEligible = metadataHookEligible(hookPayload.hook_event_name, hookPayload.agent_id, metadataSchedule.settle);
-    const metadataWork = boundFlags[PLUGIN_FLAG_SESSION_NAMING] === true && metadataEligible ? scheduleMetadataWork(metadataSchedule) : boundFlags[PLUGIN_FLAG_SESSION_NAMING] !== true && existsSync(join28(root, "session-metadata", adapter.agent, hookPayload.session_id)) ? recordMetadataGrantTransition(metadataSchedule, metadataSchedule.grantObservedAt) : Promise.resolve();
-    if (pluginFlags[PLUGIN_FLAG_SESSION_NAMING] === true && boundFlags[PLUGIN_FLAG_SESSION_NAMING] !== true && skipReason !== null) {
+    const metadataWork = metadataEnabled && metadataEligible ? scheduleMetadataWork(metadataSchedule) : !metadataEnabled && existsSync(join28(root, "session-metadata", adapter.agent, hookPayload.session_id)) ? recordMetadataGrantTransition(metadataSchedule, metadataSchedule.grantObservedAt, false, policyDenied(boundFeatures["session-summaries"]) ? () => recordMetadataSkip({ dataDir: root, agent: adapter.agent, sessionId: hookPayload.session_id, reason: "policy_denied" }) : void 0) : Promise.resolve();
+    if (features["session-summaries"].on && !metadataEnabled && skipReason !== null) {
       await recordMetadataSkip({ dataDir: root, agent: adapter.agent, sessionId: hookPayload.session_id, reason: skipReason }).catch(() => {
       });
     }
     void metadataWork.catch(() => {
     });
-    const enrichedRaw = await adapter.mapHookEvent(hookPayload, { pluginFlags });
+    const enrichedRaw = await adapter.mapHookEvent(hookPayload, { workItemAttribution: features["work-item-attribution"].on });
     const stamped = enrichedRaw && enrichedRaw.event_type === "session.start" && identity.repo_url_hash ? { ...enrichedRaw, attributes: { ...enrichedRaw.attributes, "fancysauce.repo_url_hash": identity.repo_url_hash } } : enrichedRaw;
     const linkOpts = processSnapshot !== null && stamped?.event_type === "session.start" ? {
       registryDir: join28(config.loginStateDir, "session-link"),
@@ -6899,7 +7119,8 @@ async function runCollect(adapter, opts) {
         sessionId: hookPayload.session_id,
         transcriptPath: hookPayload.transcript_path,
         events: sinkEvents,
-        flags: boundFlags,
+        enabled: boundFeatures["attribution-agent"].on,
+        testPolicyPath: opts.testPolicyPath,
         ...opts.attributionSpawner !== void 0 ? { spawner: opts.attributionSpawner } : {},
         env: process.env
       }).catch(() => {
@@ -6919,7 +7140,8 @@ async function runCollect(adapter, opts) {
         credential: config.credential,
         endpoint: config.endpoint,
         resource,
-        budgetMs: remaining
+        budgetMs: remaining,
+        testPolicyPath: opts.testPolicyPath
       });
     }
     try {
@@ -6994,15 +7216,29 @@ function bashCommand(toolInput) {
 function workItemRefAttributes(refs) {
   if (refs.length === 1) {
     const [ref] = refs;
-    return {
+    const attributes = {
       ref_system: ref.system,
       ref_kind: ref.kind,
       ref_id: ref.id,
       ref_scope: ref.scope,
       ref_source: ref.source
     };
+    if (ref.title !== void 0)
+      attributes.ref_title = ref.title;
+    return attributes;
   }
-  return refs.length > 1 ? { refs } : {};
+  if (refs.length < 2 || refs.length > MAX_REFS_PER_EVENT)
+    return {};
+  const list = [];
+  for (const { system, kind, id, scope, source, title } of refs) {
+    const ref = { system, kind, id, scope, source };
+    if (!Object.values(ref).every((value) => typeof value === "string" && value !== ""))
+      return {};
+    if (title !== void 0)
+      ref.title = title;
+    list.push(ref);
+  }
+  return { refs: list };
 }
 var OWNER_REPO = "([A-Za-z0-9._-]{1,100})/([A-Za-z0-9._-]{1,100})";
 var HTTPS = "[hH][tT][tT][pP][sS]";
@@ -7401,9 +7637,15 @@ function driveResponseObject(raw) {
   }
   return plainObject(response);
 }
-var ARTIFACT_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 var CLAUDE_DOCS_SERVERS = /* @__PURE__ */ new Set(["Claude_Docs", "claude_ai_Claude_Docs"]);
 var CLAUDE_DOCS_WRITE_TOOLS = /* @__PURE__ */ new Set(["update", "batch", "create", "delete"]);
+function claudeArtifactRef(id, name) {
+  const ref = { ...CLAUDE_ARTIFACT_REF, id: id.toLowerCase() };
+  const title = workRefTitle(ref, name);
+  if (title !== void 0)
+    ref.title = title;
+  return [ref];
+}
 function leadingJsonObject(text) {
   if (!text.startsWith("{"))
     return null;
@@ -7454,20 +7696,21 @@ function claudeDocsRef(tool, toolInput, toolResponseRaw) {
     return [];
   const input = plainObject(toolInput);
   const container = plainObject(input?.container);
+  const create = plainObject(container?.create);
   const ref = plainObject(input?.ref);
   const inputIds = new Set([container?.id, ref?.object === "project" ? ref.id : void 0].filter((value) => typeof value === "string"));
   let candidate = [...inputIds][0];
-  const birth = inputIds.size === 0 && (tool === "batch" || tool === "create") && plainObject(container?.create) !== null;
-  if (inputIds.size > 1 || !birth && !(typeof candidate === "string" && ARTIFACT_UUID.test(candidate)))
+  const birth = inputIds.size === 0 && (tool === "batch" || tool === "create") && create !== null;
+  if (inputIds.size > 1 || !birth && !isArtifactUUID(candidate))
     return [];
   const response = mcpTextObject(toolResponseRaw);
   if (response?.verdict !== "allow")
     return [];
   if (birth)
     candidate = plainObject(response.frame)?.slug;
-  if (typeof candidate !== "string" || !ARTIFACT_UUID.test(candidate))
+  if (!isArtifactUUID(candidate))
     return [];
-  return [{ system: "claude", kind: "artifact", id: candidate.toLowerCase(), scope: "claude.ai", source: "tool_output" }];
+  return claudeArtifactRef(candidate, birth ? create.name : void 0);
 }
 var SLACK_WRITE_TOOLS = /* @__PURE__ */ new Set([
   "slack_send_message",
@@ -7530,6 +7773,8 @@ function extractWorkItemRefs(toolName, command, toolResponseRaw, toolInput) {
       return googleDriveRef(toolName, toolInput, toolResponseRaw);
   }
   if (toolName === "Artifact") {
+    if (plainObject(toolInput)?.action === "read")
+      return [];
     let response;
     try {
       response = JSON.parse(toolResponseRaw);
@@ -7540,9 +7785,9 @@ function extractWorkItemRefs(toolName, command, toolResponseRaw, toolInput) {
       return [];
     const object = response;
     const candidate = object.artifact_id;
-    if (typeof candidate !== "string" || !ARTIFACT_UUID.test(candidate))
+    if (!isArtifactUUID(candidate))
       return [];
-    return [{ system: "claude", kind: "artifact", id: candidate.toLowerCase(), scope: "claude.ai", source: "tool_output" }];
+    return claudeArtifactRef(candidate, object.title);
   }
   if (toolName !== "Bash" || !toolResponseRaw || !commandActsOnWorkItem(command))
     return [];
@@ -7741,7 +7986,6 @@ var TOOL_HOOKS = /* @__PURE__ */ new Set([
   "PostToolUseFailure"
 ]);
 function mapHookToEvent(input, sequence, opts = {}) {
-  const pluginFlags = opts.pluginFlags ?? NO_PLUGIN_FLAGS;
   const eventType = HOOK_TO_EVENT_TYPE[input.hook_event_name];
   if (!eventType) {
     throw new Error(`Unknown hook_event_name: ${String(input.hook_event_name)}`);
@@ -7767,7 +8011,7 @@ function mapHookToEvent(input, sequence, opts = {}) {
     if (input.tool_response !== void 0) {
       const toolResponseRaw = stableStringify(input.tool_response);
       attributes.tool_response_raw = toolResponseRaw;
-      if (input.hook_event_name === "PostToolUse" && workItemAttributionOn(pluginFlags)) {
+      if (input.hook_event_name === "PostToolUse" && opts.workItemAttribution) {
         Object.assign(attributes, workItemRefAttributes(extractWorkItemRefs(input.tool_name ?? "", bashCommand(input.tool_input), toolResponseRaw, input.tool_input)));
       }
     }
@@ -8867,7 +9111,7 @@ var ClaudeCodeAdapter = class {
   async mapHookEvent(input, ctx) {
     if (input.hook_event_name === "PostCompact")
       return null;
-    const raw = mapHookToEvent(input, 0, { pluginFlags: ctx.pluginFlags });
+    const raw = mapHookToEvent(input, 0, { workItemAttribution: ctx.workItemAttribution });
     if (raw === null)
       return null;
     if (raw.event_type === "usage_limit.exceeded") {
@@ -9023,7 +9267,7 @@ function lacksGrantBinding(entry, resolved) {
 }
 
 // dist/shared/whoami/notice.mjs
-import { openSync as openSync3, closeSync as closeSync3, readdirSync as readdirSync2, rmSync as rmSync3, statSync as statSync4, writeSync as writeSync3 } from "node:fs";
+import { openSync as openSync4, closeSync as closeSync4, readdirSync as readdirSync2, rmSync as rmSync3, statSync as statSync4, writeSync as writeSync3 } from "node:fs";
 var KEEP_FINGERPRINTS = 10;
 var MARKER_PREFIX = "whoami-notice-";
 function whoamiNoticeMarkerPath(fingerprint2, opts = {}) {
@@ -9046,11 +9290,11 @@ function claimWhoamiNotice(fingerprint2, opts = {}) {
   } catch {
   }
   try {
-    const fd = openSync3(whoamiNoticeMarkerPath(fingerprint2, opts), "wx", 384);
+    const fd = openSync4(whoamiNoticeMarkerPath(fingerprint2, opts), "wx", 384);
     try {
       writeSync3(fd, (/* @__PURE__ */ new Date()).toISOString());
     } finally {
-      closeSync3(fd);
+      closeSync4(fd);
     }
   } catch (err) {
     if (err.code === "EEXIST")
@@ -9661,7 +9905,7 @@ function readStdin() {
     return null;
   }
 }
-async function main() {
+async function runCollectCli(testPolicyPath) {
   if (process.env.FANCYSAUCE_ATTRIBUTION_WORKER === "1")
     process.exit(0);
   const killer = setTimeout(() => process.exit(0), HOOK_BUDGET_MS2);
@@ -9700,7 +9944,7 @@ async function main() {
     } catch {
     }
     try {
-      const result = await runCollectOnce({ hookPayload, ...dataDir2 !== void 0 ? { dataDir: dataDir2 } : {} });
+      const result = await runCollectOnce({ hookPayload, ...testPolicyPath === void 0 ? {} : { testPolicyPath }, ...dataDir2 !== void 0 ? { dataDir: dataDir2 } : {} });
       if (result.stderr)
         process.stderr.write(result.stderr);
     } catch {
@@ -9711,12 +9955,13 @@ async function main() {
 }
 var isMain = isMainModule(import.meta.url, process.argv[1]);
 if (isMain) {
-  void main();
+  void runCollectCli();
 }
 export {
   maybeProbeUsage,
   maybeRefreshWhoami,
   pluginRootFrom,
+  runCollectCli,
   runCollectOnce,
   serializeForQueue,
   whoamiNotice
