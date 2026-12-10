@@ -2,6 +2,18 @@
 
 All public releases of `fancysauce-savings`. Most recent first.
 
+## v0.25.0 — 2026-12-09
+
+### Features
+
+- **Sessions report their backend.** In the Go collector, `session.start` now carries `harness_backend` and `harness_has_transcript`. The backend is one of `ccr_v2`, `tool_server`, `cloud_unknown`, `local_vm`, or `local`. Only the label and the boolean are sent, never env values or paths. The Node collector does not send these keys. (#336)
+- **Cloud Cowork marks unmetered transcript rows.** When the backend is not `local`, an assistant record with no `requestId` and no usage gets `usage_source=pre_vm` on `api.request`, and one with all-zero usage gets `usage_source=replayed`. Metered and synthetic rows are unchanged. Go collector only. (#336)
+- **Per-request overage in cloud and VM sessions.** When the backend is not `local`, the Go collector reads Claude Code's own `cache-break-state-<session>.json` and sets `is_using_overage` on the `api.request` rows of the newest matching response. When the file is missing, ambiguous, or the tail did not reach the end of every transcript, it sets nothing. (#336)
+
+### Changes
+
+- **Wire version 1.3.0.** The four new keys are on the keep-lists, the encoders, and the data contract in both runtimes. The schema version goes from 1.2.2 to 1.3.0. Plain local sessions differ only by the two new `session.start` keys. (#336)
+
 ## v0.24.6 — 2026-12-08
 
 ### Features

@@ -1777,6 +1777,8 @@ function defaultPolicy() {
       "cwd_hash",
       "model",
       "permission_mode",
+      "harness_backend",
+      "harness_has_transcript",
       "fancysauce.repo_url_hash",
       "parent_session_id",
       "parent_link_method"
@@ -1989,6 +1991,8 @@ function defaultPolicy() {
       "secondary_resets_at",
       "secondary_window_minutes",
       "speed",
+      "is_using_overage",
+      "usage_source",
       "api_error",
       "api_error_kind",
       "api_error_status",

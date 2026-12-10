@@ -1937,6 +1937,8 @@ function defaultPolicy() {
       "cwd_hash",
       "model",
       "permission_mode",
+      "harness_backend",
+      "harness_has_transcript",
       "fancysauce.repo_url_hash",
       "parent_session_id",
       "parent_link_method"
@@ -2149,6 +2151,8 @@ function defaultPolicy() {
       "secondary_resets_at",
       "secondary_window_minutes",
       "speed",
+      "is_using_overage",
+      "usage_source",
       "api_error",
       "api_error_kind",
       "api_error_status",
@@ -3055,7 +3059,7 @@ async function loadVocabulary(opts) {
 import { createHash as createHash3 } from "node:crypto";
 
 // dist/shared/schema-version.mjs
-var SCHEMA_VERSION = "1.2.2";
+var SCHEMA_VERSION = "1.3.0";
 
 // dist/shared/plugin-version.mjs
 import { readFileSync as readFileSync3 } from "node:fs";
@@ -5122,6 +5126,8 @@ var ATTR_TYPE = {
   // session.start
   model: "string",
   permission_mode: "string",
+  harness_backend: "string",
+  harness_has_transcript: "bool",
   "fancysauce.repo_url_hash": "string",
   parent_session_id: "string",
   parent_link_method: "string",
@@ -5194,6 +5200,8 @@ var ATTR_TYPE = {
   transcript_message_uuid: "string",
   stop_reason: "string",
   speed: "string",
+  is_using_overage: "bool",
+  usage_source: "string",
   api_error: "bool",
   api_error_kind: "string",
   api_error_status: "int",

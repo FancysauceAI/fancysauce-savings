@@ -44,11 +44,11 @@ INGEST_TOKEN="fs_ingest_REPLACE_ME" # from your fancysauce dashboard
 IDENTITY_TYPE="full"
 # A *_TAG of "latest" with an empty *_SHA floats: each session runs the newest
 # release instead of the pinned one.
-CODEX_TAG="v0.24.5"                 # pinned plugin release for Codex telemetry
-CODEX_SHA="ed2946839361e0bc11c0d03ee4287e0e9546f78f"   # commit sha of CODEX_TAG
+CODEX_TAG="v0.24.6"                 # pinned plugin release for Codex telemetry
+CODEX_SHA="e184cee114f5f2b6a099aa7d74c0c1bf5fb62d49"   # commit sha of CODEX_TAG
 CC_MODE="managed-hooks"             # plugin | managed-hooks
-CC_TAG="v0.24.5"                    # pinned plugin release for Claude Code telemetry
-CC_SHA="ed2946839361e0bc11c0d03ee4287e0e9546f78f"   # commit sha of CC_TAG
+CC_TAG="v0.24.6"                    # pinned plugin release for Claude Code telemetry
+CC_SHA="e184cee114f5f2b6a099aa7d74c0c1bf5fb62d49"   # commit sha of CC_TAG
 # SessionEnd hooks share a 1.5s budget, which the collector's own 1800ms
 # self-budget already overruns. Claude Code raises the shared budget to the
 # longest per-hook timeout, so this one field is what keeps the end-of-session

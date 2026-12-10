@@ -1,6 +1,6 @@
 # What the fancysauce-savings plugin sends
 
-Generated from the plugin's content-filter keep-lists (`dist/shared/policy.mjs`) for version 0.24.6. Hooks receive the full tool input and prompt; the plugin emits only the fields below. Anything not listed is dropped before it is written to disk.
+Generated from the plugin's content-filter keep-lists (`dist/shared/policy.mjs`) for version 0.25.0. Hooks receive the full tool input and prompt; the plugin emits only the fields below. Anything not listed is dropped before it is written to disk.
 
 Kinds: **hash** is an unsalted SHA-256 of the named value, used to correlate equal values across events, not to conceal them: a short or guessable input can be recovered by guessing. **count** and **numeric** are numbers. **categorical** is one of a small fixed set of vendor-defined values. **scalar** is a short vendor-supplied value forwarded as text: a number, a version, or an enum token, never prose. **identifier** is an opaque id assigned by Claude Code or the API. **timestamp** is a point in time. **text** is marked explicitly and explained. **reference list** is a list of structured work references.
 
@@ -43,6 +43,8 @@ Source: hook `SessionStart`. A Claude Code session began.
 | `cwd_hash` | hash | SHA-256 of the working directory path. The path itself is not sent. |
 | `model` | categorical | Model identifier, as Claude Code reports it. |
 | `permission_mode` | categorical | Claude Code permission mode for the session. |
+| `harness_backend` | categorical | Which Claude Code backend ran the session: `ccr_v2`, `tool_server`, `cloud_unknown`, `local_vm`, `local`; open set. |
+| `harness_has_transcript` | boolean | Whether the hook's transcript file existed when the session started. |
 | `fancysauce.repo_url_hash` | hash | SHA-256 of the git remote URL of the working directory, when it is a git checkout. |
 | `parent_session_id` | identifier | Session id of the agent session that started this one through a shell, when the plugin found one. Absent otherwise. |
 | `parent_link_method` | categorical | How the plugin looked for the parent session: `pidwalk`, `env`, or `none`. Sent only when the workspace turns session linking on. |
@@ -271,6 +273,8 @@ Source: transcript tail. One model request, read from the session transcript Cla
 | `secondary_resets_at` | timestamp | Account or plan setting copied from Claude Code's local configuration cache. Never free text. |
 | `secondary_window_minutes` | numeric | Account or plan setting copied from Claude Code's local configuration cache. Never free text. |
 | `speed` | categorical | `standard` or `fast`. |
+| `is_using_overage` | boolean | Claude Code reported this response ran on extra usage. Present only when one cache-break-state entry matched the response. |
+| `usage_source` | categorical | `pre_vm`: answered before the cloud VM started, usage not visible. `replayed`: a copy of a `pre_vm` turn, never a separate call. Absent means metered. |
 | `api_error` | boolean | Whether the request failed. |
 | `api_error_kind` | categorical | Failure class token, letters, digits and `_` only. |
 | `api_error_status` | numeric | HTTP status of a failed request. |

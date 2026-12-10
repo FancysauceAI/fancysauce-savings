@@ -92,11 +92,11 @@ Open `deploy.sh` and set the configuration values at the top:
 ```sh
 INGEST_TOKEN="fs_ingest_REPLACE_ME" # replace with your ingest token
 IDENTITY_TYPE="full"
-CODEX_TAG="v0.24.5"                 # pinned plugin release for Codex usage analytics
-CODEX_SHA="ed2946839361e0bc11c0d03ee4287e0e9546f78f"   # commit sha of CODEX_TAG
+CODEX_TAG="v0.24.6"                 # pinned plugin release for Codex usage analytics
+CODEX_SHA="e184cee114f5f2b6a099aa7d74c0c1bf5fb62d49"   # commit sha of CODEX_TAG
 CC_MODE="managed-hooks"             # plugin | managed-hooks
-CC_TAG="v0.24.5"                    # pinned plugin release for Claude Code usage analytics
-CC_SHA="ed2946839361e0bc11c0d03ee4287e0e9546f78f"   # commit sha of CC_TAG
+CC_TAG="v0.24.6"                    # pinned plugin release for Claude Code usage analytics
+CC_SHA="e184cee114f5f2b6a099aa7d74c0c1bf5fb62d49"   # commit sha of CC_TAG
 CC_SESSION_END_TIMEOUT="5"          # seconds, 2-60; raises the shared SessionEnd budget
 ```
 
